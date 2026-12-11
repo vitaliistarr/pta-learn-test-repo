@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from scipy.signal import savgol_filter
 from scipy.interpolate import interp1d
 from sklearn.preprocessing import MinMaxScaler
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, TheilSenRegressor
 from skopt import gp_minimize
 from skopt.space import Real as Real_value
 from numba import jit
@@ -707,11 +707,7 @@ class PTAClassifier(Logtime_window):
             Number of points to process.
         """
         t, p = self.data_smoothing(self.time_log_scale, self.pressure_derivative_log_scale)
-        # Absolute Theil-Sen slope of each rolling window t[i - window:i], i = window..len(t)-1.
-        # Same estimator as TheilSenRegressor().fit(x, y).coef_ (pairwise slopes + spatial median),
-        # computed for all windows in one compiled call instead of one sklearn fit per window.
-        slope = theil_sen_rolling_slopes(np.ascontiguousarray(t, dtype=np.float64),
-                                         np.ascontiguousarray(p, dtype=np.float64), window)
+        slope = self.rolling_theil_sen_slopes(t, p, window)
         boundary = np.zeros(shape=len(slope) - window)
         for i in range(len(boundary)):
             if slope[i:i + window].mean() > self.slope_threshold:
@@ -734,16 +730,76 @@ class PTAClassifier(Logtime_window):
         if b != 0:
             self.inliers[-b:] = 2
 
+    # A window whose mean slope lies this close to slope_threshold is recomputed with scikit-learn.
+    # The compiled estimator stops its spatial-median iteration under the same rule as scikit-learn
+    # (step < tol = 1e-3), so a slope can differ from scikit-learn's by less than that; with this margin
+    # every boundary decision is the one scikit-learn gives.
+    THEIL_SEN_MARGIN = 2e-3
+
+    def rolling_theil_sen_slopes(self, t, p, window):
+        """
+        Absolute Theil-Sen slope of every rolling window t[i - window:i], i = window..len(t)-1.
+
+        Same values as one TheilSenRegressor().fit(x, y) per window (pairwise slopes + spatial median), computed
+        for all windows in one compiled call. Unusual input (not float64, non-finite or |value| > 1e6, a window
+        that is not a positive integer, nothing to fit) runs the original scikit-learn loop instead, so it gives
+        the same values and raises the same errors as before.
+        """
+        n_fit = len(t) - window if isinstance(window, (int, np.integer)) else 0
+        fast = (n_fit > 0 and window >= 1 and isinstance(t, np.ndarray) and isinstance(p, np.ndarray)
+                and t.ndim == 1 and p.ndim == 1 and len(p) == len(t)
+                and t.dtype == np.float64 and p.dtype == np.float64
+                and np.isfinite(t[:-1]).all() and np.isfinite(p[:-1]).all()
+                and max(np.abs(t[:-1]).max(), np.abs(p[:-1]).max()) <= 1e6)
+        if not fast:
+            slope = []
+            for i in range(window, len(t)):
+                x = t[i - window:i]
+                y = p[i - window:i]
+                ts_reg = TheilSenRegressor().fit(x.reshape(-1, 1), y.ravel())
+                slope.append(abs(ts_reg.coef_))
+            return np.array(slope).ravel()
+
+        slope = theil_sen_rolling_slopes(np.ascontiguousarray(t), np.ascontiguousarray(p), window)
+        n_boundary = len(slope) - window
+        if n_boundary > 0:
+            means = np.lib.stride_tricks.sliding_window_view(slope, window)[:n_boundary].mean(axis=1)
+            near = np.flatnonzero(np.abs(means - self.slope_threshold) <= self.THEIL_SEN_MARGIN)
+            if near.size:
+                for o in np.unique((near[:, None] + np.arange(window)).ravel()):
+                    ts_reg = TheilSenRegressor().fit(t[o:o + window].reshape(-1, 1), p[o:o + window].ravel())
+                    slope[o] = abs(ts_reg.coef_[0])
+        return slope
+
+    @staticmethod
+    def distance_calculation_python(number, functions, slope, time, pressure, window_step, window_length):
+        """Original distance calculation, used for input that is not float64."""
+        dist = np.zeros((number, len(functions)))
+        for n in range(number):
+            i, j, _, _ = get_window_frame_logic(n + 1, time, window_step, window_length)
+            time_window = time[i:j]
+            pressure_window = pressure[i:j]
+            window_len = len(time_window)
+            s_pressures = np.array([slope_line(time_window, pressure_window, s) for s in slope])
+            diffs = s_pressures - pressure_window.reshape(1, -1)
+            dist[n] = np.sqrt(np.sum(diffs * diffs, axis=1)) / window_len
+        return dist
+
     @staticmethod
     def distance_calculation_logic(number, functions, slope, time, pressure, window_step, window_length):
         """    Optimized distance calculation with numba compilation
 
         """
         # All windows and reference slopes are processed in one compiled call (see utils.py).
+        # Other dtypes (e.g. float32 input) keep the original numpy arithmetic.
+        if not (isinstance(time, np.ndarray) and isinstance(pressure, np.ndarray)
+                and time.dtype == np.float64 and pressure.dtype == np.float64 and time.ndim == pressure.ndim == 1):
+            return PTAClassifier.distance_calculation_python(number, functions, slope, time, pressure,
+                                                             window_step, window_length)
         return distance_calculation_kernel(int(number),
                                            np.asarray(slope, dtype=np.float64)[:len(functions)],
-                                           np.ascontiguousarray(time, dtype=np.float64),
-                                           np.ascontiguousarray(pressure, dtype=np.float64),
+                                           np.ascontiguousarray(time),
+                                           np.ascontiguousarray(pressure),
                                            float(window_step), float(window_length))
 
     def distance_calculation(self):
@@ -827,11 +883,21 @@ class PTAClassifier(Logtime_window):
         dist = self.distance_calculation()
 
         # Count the windows covering each point and sum their distances (one compiled call).
-        regime_number, cum_distances = accumulate_windows_kernel(int(self.number),
-                                                                 np.ascontiguousarray(self.time, dtype=np.float64),
-                                                                 float(self.window_step),
-                                                                 float(self.window_length),
-                                                                 dist)
+        if isinstance(self.time, np.ndarray) and self.time.dtype == np.float64 and self.time.ndim == 1:
+            regime_number, cum_distances = accumulate_windows_kernel(int(self.number),
+                                                                     np.ascontiguousarray(self.time),
+                                                                     float(self.window_step),
+                                                                     float(self.window_length),
+                                                                     np.ascontiguousarray(dist, dtype=np.float64))
+        else:
+            # Original loop for other dtypes (window edges are compared in the input's precision)
+            n_points = len(self.time)
+            n_functions = len(self.functions)
+            regime_number = np.zeros((n_points, n_functions))
+            cum_distances = np.zeros((n_points, n_functions))
+            for n in range(self.number):
+                i, j, _, _, _, _ = self.get_window_frame(window_number=n)
+                regime_number, cum_distances = self._process_window(i, j, regime_number, cum_distances, dist[n])
 
             # Calculate average distances efficiently
         with np.errstate(divide='ignore'):  # Suppress divide by zero warnings

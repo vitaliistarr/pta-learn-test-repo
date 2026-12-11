@@ -149,8 +149,11 @@ class PatternRecognition():
             if mismatch is None:
                 break
             # Re-run from the first mismatch on with the dsw those transients really start with
-            redo = Parallel(n_jobs=n_jobs)(delayed(_optimize_transient)(values[k], expected, optimize_kwargs)
-                                           for k in range(mismatch, n))
+            if n - mismatch == 1:       # one transient left: no need for worker processes
+                redo = [_optimize_transient(values[mismatch], expected, optimize_kwargs)]
+            else:
+                redo = Parallel(n_jobs=n_jobs)(delayed(_optimize_transient)(values[k], expected, optimize_kwargs)
+                                               for k in range(mismatch, n))
             for k, clf in zip(range(mismatch, n), redo):
                 start_dsw[k] = expected
                 runs[k] = clf
