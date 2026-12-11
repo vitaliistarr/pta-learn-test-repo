@@ -5,12 +5,13 @@ import matplotlib.pyplot as plt
 from scipy.signal import savgol_filter
 from scipy.interpolate import interp1d
 from sklearn.preprocessing import MinMaxScaler
-from sklearn.linear_model import TheilSenRegressor, LinearRegression
+from sklearn.linear_model import LinearRegression
 from skopt import gp_minimize
 from skopt.space import Real as Real_value
 from numba import jit
 
-from .utils import get_window_frame_logic, slope_line
+from .utils import (get_window_frame_logic, slope_line, distance_calculation_kernel,
+                    accumulate_windows_kernel, theil_sen_rolling_slopes)
 
 class Logtime_window:
     """
@@ -706,13 +707,11 @@ class PTAClassifier(Logtime_window):
             Number of points to process.
         """
         t, p = self.data_smoothing(self.time_log_scale, self.pressure_derivative_log_scale)
-        slope = []
-        for i in range(window, len(t)):
-            x = t[i - window:i]
-            y = p[i - window:i]
-            ts_reg = TheilSenRegressor().fit(x.reshape(-1,1), y.ravel())
-            slope.append(abs(ts_reg.coef_))
-        slope = np.array(slope).ravel()
+        # Absolute Theil-Sen slope of each rolling window t[i - window:i], i = window..len(t)-1.
+        # Same estimator as TheilSenRegressor().fit(x, y).coef_ (pairwise slopes + spatial median),
+        # computed for all windows in one compiled call instead of one sklearn fit per window.
+        slope = theil_sen_rolling_slopes(np.ascontiguousarray(t, dtype=np.float64),
+                                         np.ascontiguousarray(p, dtype=np.float64), window)
         boundary = np.zeros(shape=len(slope) - window)
         for i in range(len(boundary)):
             if slope[i:i + window].mean() > self.slope_threshold:
@@ -740,21 +739,12 @@ class PTAClassifier(Logtime_window):
         """    Optimized distance calculation with numba compilation
 
         """
-        # Pre-allocate output array
-        dist = np.zeros((number, len(functions)))
-
-        for n in range(number):
-            i, j, _, _ = get_window_frame_logic(n + 1, time, window_step, window_length)
-
-            time_window = time[i:j]
-            pressure_window = pressure[i:j]
-            window_len = len(time_window)
-
-            s_pressures = np.array([slope_line(time_window, pressure_window, s) for s in slope])
-            diffs = s_pressures - pressure_window.reshape(1, -1)
-            dist[n] = np.sqrt(np.sum(diffs * diffs, axis=1)) / window_len
-
-        return dist
+        # All windows and reference slopes are processed in one compiled call (see utils.py).
+        return distance_calculation_kernel(int(number),
+                                           np.asarray(slope, dtype=np.float64)[:len(functions)],
+                                           np.ascontiguousarray(time, dtype=np.float64),
+                                           np.ascontiguousarray(pressure, dtype=np.float64),
+                                           float(window_step), float(window_length))
 
     def distance_calculation(self):
         """
@@ -836,18 +826,12 @@ class PTAClassifier(Logtime_window):
         self.number = self.number_of_windows()
         dist = self.distance_calculation()
 
-        n_points = len(self.time)
-        n_functions = len(self.functions)
-        regime_number = np.zeros((n_points, n_functions))
-        cum_distances = np.zeros((n_points, n_functions))
-
-        # Process windows in parallel using vectorized operations
-        for n in range(self.number):
-            i, j, _, _, _, _ = self.get_window_frame(window_number=n)
-            # Use numba-optimized function for the inner loop
-            regime_number, cum_distances = self._process_window(
-                i, j, regime_number, cum_distances, dist[n]
-            )
+        # Count the windows covering each point and sum their distances (one compiled call).
+        regime_number, cum_distances = accumulate_windows_kernel(int(self.number),
+                                                                 np.ascontiguousarray(self.time, dtype=np.float64),
+                                                                 float(self.window_step),
+                                                                 float(self.window_length),
+                                                                 dist)
 
             # Calculate average distances efficiently
         with np.errstate(divide='ignore'):  # Suppress divide by zero warnings

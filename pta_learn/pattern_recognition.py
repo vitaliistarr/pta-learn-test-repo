@@ -8,6 +8,7 @@ from scipy.interpolate import interp1d
 from itertools import combinations
 import time as time_lib
 from sklearn.linear_model import LinearRegression
+from joblib import Parallel, delayed, effective_n_jobs
 
 from .feature_extraction import Logtime_window, PTAClassifier
 
@@ -76,7 +77,7 @@ class PatternRecognition():
                             f'Given format: {type(dataframes)}')
 
     def detect_features(self, adjust_filter=True, max_window_length=1, min_filter_value=-0.5, max_filter_value=0.5,
-                        industry_chart=False, figsize = (10,5), deep_search=False):
+                        industry_chart=False, figsize = (10,5), deep_search=False, n_jobs=1):
         """
         Process each transient with PTAClassifier and predict flow regimes.
 
@@ -99,24 +100,66 @@ class PatternRecognition():
             Higher boundary for filter value parameter. Sets a reasonable optimization range.
         deep_search: boolean
             If True performs a deeper search for optimal filter value and window length parameters of PTAClassifier.
+        n_jobs: int
+            Number of processes used to optimize transients in parallel (joblib convention, -1 = all CPU cores).
+            Default 1 processes transients one after another. Results are identical for any n_jobs.
         """
         self.output = []
         self.distance = []
         self.params = []
         self.figures = []
 
-        clf = PTAClassifier()
-        for d in self.data:
-            clf.fit(d.values)
-            result, dist, res = clf.predict_optimize(adjust_filter=adjust_filter,
-                                                     max_window_length=max_window_length,
-                                                     min_filter_value=min_filter_value,
-                                                     max_filter_value=max_filter_value,
-                                                     deep_search=deep_search)
+        optimize_kwargs = dict(adjust_filter=adjust_filter,
+                               max_window_length=max_window_length,
+                               min_filter_value=min_filter_value,
+                               max_filter_value=max_filter_value,
+                               deep_search=deep_search)
+
+        if n_jobs is None or n_jobs == 1 or len(self.data) < 2 or effective_n_jobs(n_jobs) == 1:
+            clf = PTAClassifier()
+            for d in self.data:
+                clf.fit(d.values)
+                result, dist, res = clf.predict_optimize(**optimize_kwargs)
+                fig = clf.plot(industry_chart=industry_chart, figsize=figsize)
+                self.figures.append(fig)
+                self.output.append(result)
+                self.distance.append(dist)
+                self.params.append(clf.get_params())
+            return
+
+        # Parallel path. The sequential loop above reuses one PTAClassifier, and the only state that carries
+        # over from one transient to the next is the data smoothing window (dsw), which data_smoothing()
+        # permanently lowers to 5 on short series. Each transient is therefore run in parallel assuming the
+        # dsw it would start with, and transients whose assumed starting dsw turns out wrong are re-run,
+        # so the results are identical to the sequential loop.
+        values = [d.values for d in self.data]
+        n = len(values)
+        start_dsw = [PTAClassifier().dsw] * n
+        runs = Parallel(n_jobs=n_jobs)(delayed(_optimize_transient)(v, dsw, optimize_kwargs)
+                                       for v, dsw in zip(values, start_dsw))
+        while True:
+            # Walk the chain: transient k starts with the dsw transient k-1 ended with
+            expected = PTAClassifier().dsw
+            mismatch = None
+            for k in range(n):
+                if start_dsw[k] != expected:
+                    mismatch = k
+                    break
+                expected = runs[k].dsw
+            if mismatch is None:
+                break
+            # Re-run from the first mismatch on with the dsw those transients really start with
+            redo = Parallel(n_jobs=n_jobs)(delayed(_optimize_transient)(values[k], expected, optimize_kwargs)
+                                           for k in range(mismatch, n))
+            for k, clf in zip(range(mismatch, n), redo):
+                start_dsw[k] = expected
+                runs[k] = clf
+
+        for clf in runs:
             fig = clf.plot(industry_chart=industry_chart, figsize=figsize)
             self.figures.append(fig)
-            self.output.append(result)
-            self.distance.append(dist)
+            self.output.append(clf.output_data)
+            self.distance.append(clf.distance_data)
             self.params.append(clf.get_params())
 
     def combine_distances(self):
@@ -566,3 +609,12 @@ class PatternRecognition():
                     result.to_excel(writer, sheet_name=f'Transient_{i+1}')
                 if self.pattern_recognized:
                     self.stable_pattern_intervals.to_excel(writer, sheet_name='Stable pattern interval')
+
+
+def _optimize_transient(values, dsw, optimize_kwargs):
+    """Fit and optimize one transient in a worker process (used by detect_features with n_jobs != 1)."""
+    clf = PTAClassifier()
+    clf.dsw = dsw
+    clf.fit(values)
+    clf.predict_optimize(**optimize_kwargs)
+    return clf
