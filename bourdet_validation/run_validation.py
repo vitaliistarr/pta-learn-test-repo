@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bourdet derivative stress test: public pta-learn vs this repository.
+Bourdet derivative validation: public pta-learn vs this repository.
 
 For every dataset it finds (a folder with ``_aw/state.json``), the script:
 
@@ -10,25 +10,25 @@ For every dataset it finds (a folder with ``_aw/state.json``), the script:
 2. Computes the loglog transients (``cal_loglog_inj`` / ``cal_loglog_shut``) with
    - the reference: the public pta-learn release from PyPI (latest by default)
    - the candidate: ``pta_learn`` from this repository (vectorized ``der``)
-3. Writes app-loadable copies of the dataset, one per implementation, with
-   ``_aw/loglog_transients/*.pkl``, ``_aw/loglog_transients/_info.csv`` and ``_aw/state.json``
-   regenerated in the same structure as the app produces.
-4. Checks that both implementations give the same results (and how they compare to the
-   loglogs already stored in the dataset), on the original data, over a sweep of smoothing
-   factors L, and on densified copies of the pressure data (stress scenarios).
-5. Times ``der`` alone (the function that changed) and the full ``cal_loglog_*`` call for
-   both implementations and records per-transient and total speed-ups.
+   and checks the results are identical, over a sweep of smoothing factors L, and on densified copies of
+   the pressure data (stress scenarios).
+3. Generates synthetic datasets on top of each dataset (same timestamps, rates and TI table; pressure from
+   well-test models with different derivative shapes) and validates them the same way.
+4. Runs the edge-case suite (named cases, full-pipeline cases and random inputs) on ``der``.
+5. Times ``der`` alone (the function that changed) and the full ``cal_loglog_*`` call for both.
+6. Writes app-loadable dataset copies (``loglog_transients/*.pkl``, ``_info.csv``, ``state.json``) for each
+   implementation, plus the synthetic datasets.
 
-Reports go to ``<out>/summary.md``, ``timing.csv``, ``timing_totals.csv``, ``equality.csv`` and
-``run_info.json`` (default ``<out>`` is ``benchmarks/results/<timestamp>``).
-The exit code is 0 when every equality check passes, 1 otherwise.
+Results go to ``<out>/report.html`` (interactive charts and tables), ``summary.md``, ``timing.csv``,
+``timing_totals.csv``, ``equality.csv``, ``edge_cases.csv`` and ``run_info.json`` (default ``<out>`` is
+``bourdet_validation/results/<timestamp>``). The exit code is 0 when every check passes, 1 otherwise.
 
 Usage::
 
-    python benchmarks/bourdet_stress_test.py PATH [PATH ...] [options]
+    python bourdet_validation/run_validation.py PATH [PATH ...] [options]
 
-PATH can be a dataset folder (containing ``_aw``), an ``_aw`` folder, or a parent folder
-that is searched recursively for ``_aw/state.json``. See ``benchmarks/README.md``.
+PATH can be a dataset folder (containing ``_aw``), an ``_aw`` folder, or a parent folder that is searched
+recursively for ``_aw/state.json``. See ``bourdet_validation/README.md``.
 """
 from __future__ import annotations
 
@@ -59,11 +59,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import edge_cases  # noqa: E402
+import report_html  # noqa: E402
+import synthetic  # noqa: E402
 LOGLOG_COLUMNS = ["Delta_Time", "Delta_Pressure", "Derivative"]
 INFO_COLUMNS = ["#", "source file", "well", "type", "start timestamp", "end timestamp",
                 "duration/hr", "reference rate", "q_"]
-OUTPUT_MARKER = "BOURDET_STRESS_OUTPUT"
+OUTPUT_MARKER = "BOURDET_VALIDATION_OUTPUT"
 
 
 # ----------------------------------------------------------------------------------------
@@ -517,7 +522,8 @@ def run_scenario(name, ds, df_bhp, transients, ref, cand, args, timing_rows, equ
         n_points = len(df_super) if df_super is not None else None
         base = {"dataset": ds.name, "scenario": name, "transient": t["key"], "type": status,
                 "start": row["start/timestamp"], "duration_hr": float(row["duration/hr"]), "L": L,
-                "n_points": n_points}
+                "n_points": n_points,
+                "path": None if df_super is None else edge_cases.der_path(df_super)}
         equality_rows.append({**base, "check": "cal_loglog output", **cmp})
         flag = "ok " if cmp["equal"] else "FAIL"
         print(f"    [{flag}] {name:<18} #{t['key']:<3} {status:<8} n={n_points!s:<8} {cmp['detail']}")
@@ -558,16 +564,20 @@ def run_scenario(name, ds, df_bhp, transients, ref, cand, args, timing_rows, equ
 # Writing app-loadable outputs
 # ----------------------------------------------------------------------------------------
 
-def write_app_outputs(ds, outputs, impl, which, dest_root, outputs_only):
-    """Dataset copy for one implementation with regenerated loglog_transients/ and state.json."""
-    dest_aw = dest_root / f"{ds.name}__{impl.tag}" / "_aw"
-    if dest_aw.exists():
-        shutil.rmtree(dest_aw)
-    if outputs_only:
-        dest_aw.mkdir(parents=True)
-    else:
-        shutil.copytree(ds.aw, dest_aw, ignore=shutil.ignore_patterns("loglog_transients"))
+def write_app_outputs(ds, outputs, which, dest_aw, outputs_only=False):
+    """Dataset copy with loglog_transients/ and state.json regenerated from one implementation's results.
+    dest_aw may be the dataset's own _aw folder (synthetic datasets are filled in place)."""
+    in_place = Path(dest_aw).resolve() == ds.aw.resolve()
+    if not in_place:
+        if dest_aw.exists():
+            shutil.rmtree(dest_aw)
+        if outputs_only:
+            dest_aw.mkdir(parents=True)
+        else:
+            shutil.copytree(ds.aw, dest_aw, ignore=shutil.ignore_patterns("loglog_transients"))
     ll_dir = dest_aw / "loglog_transients"
+    if in_place and ll_dir.exists():
+        shutil.rmtree(ll_dir)
     ll_dir.mkdir(parents=True, exist_ok=True)
 
     state = copy.deepcopy(ds.state)
@@ -694,15 +704,15 @@ def write_report(out, run_info, datasets_info, timing, equality, totals):
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog="See benchmarks/README.md for details.")
+                                epilog="See bourdet_validation/README.md for details.")
     p.add_argument("paths", nargs="+", help="dataset folder(s), _aw folder(s) or parent folder(s) to search")
-    p.add_argument("--out", help="output folder (default: benchmarks/results/<timestamp>)")
+    p.add_argument("--out", help="output folder (default: bourdet_validation/results/<timestamp>)")
     p.add_argument("--reference-version", default="latest",
                    help="public pta-learn version to compare against (default: latest on PyPI)")
     p.add_argument("--reference-src", help="path to a public pta_learn package folder to use as the reference")
     p.add_argument("--candidate-src", default=str(REPO_ROOT / "pta_learn"),
                    help="pta_learn package folder with the new der (default: this repository)")
-    p.add_argument("--cache-dir", default="~/.cache/pta-learn-bourdet-stress", help="where downloaded wheels go")
+    p.add_argument("--cache-dir", default="~/.cache/pta-learn-bourdet-validation", help="where downloaded wheels go")
     p.add_argument("--L-flowing", type=float, default=0.2, help="L for flowing transients (app default 0.2)")
     p.add_argument("--L-shutin", type=float, default=0.1, help="L for shut-in transients (app default 0.1)")
     p.add_argument("--L-sweep", default="0.05,0.1,0.2,0.3,0.5,1.0",
@@ -724,18 +734,219 @@ def parse_args(argv=None):
                    help="auto: BHP pkl if it equals state.json df_p, else df_p")
     p.add_argument("--outputs-only", action="store_true",
                    help="write only loglog_transients/ and state.json instead of copying the whole _aw folder")
+    p.add_argument("--synthetic", default="all",
+                   help="synthetic models to build on each dataset: 'all', 'none' or a comma list of "
+                        + ", ".join(synthetic.MODELS))
+    p.add_argument("--synthetic-noise", type=float, default=0.0, help="gauge noise std added to synthetic pressure")
+    p.add_argument("--fuzz", type=int, default=3000, help="random edge-case inputs (0 to skip)")
+    p.add_argument("--no-edge-cases", action="store_true", help="skip the edge-case suite")
     args = p.parse_args(argv)
+    if args.synthetic == "all":
+        args.synthetic = list(synthetic.MODELS)
+    elif args.synthetic in ("none", ""):
+        args.synthetic = []
+    else:
+        args.synthetic = [m.strip() for m in args.synthetic.split(",") if m.strip()]
+        unknown = set(args.synthetic) - set(synthetic.MODELS)
+        if unknown:
+            p.error(f"unknown synthetic models {sorted(unknown)}; choose from {list(synthetic.MODELS)}")
     args.L_sweep = [float(x) for x in args.L_sweep.split(",") if x.strip()]
     args.densify = [s.strip() for s in args.densify.split(",") if s.strip()]
     return args
 
 
+# ----------------------------------------------------------------------------------------
+# Synthetic datasets and per-dataset processing
+# ----------------------------------------------------------------------------------------
+
+DERIVED_GROUPS = {"performance indicators", "PTA features"}     # _info.csv groups computed from loglogs
+
+
+def _rewrite_info_csv(path, keep_row, edit_row=None):
+    import csv
+    raw = path.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    rows = list(csv.reader(raw.decode("utf-8").splitlines()))
+    header, body = rows[0], rows[1:]
+    kept, removed = [], []
+    for r in body:
+        rec = dict(zip(header, r))
+        if keep_row(rec):
+            if edit_row:
+                rec = edit_row(rec)
+            kept.append([rec.get(h, "") for h in header])
+        else:
+            removed.append(rec)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f, lineterminator=newline).writerows([header] + kept)
+    return removed
+
+
+def build_synthetic_dataset(ds, model, fit, steps, args, dest_root):
+    """Copy of the dataset with the pressure replaced by a synthetic response (loglogs filled in later)."""
+    description, shape, _ = synthetic.MODELS[model]
+    name = f"{ds.name}__synthetic_{model}"
+    dest_aw = dest_root / name / "_aw"
+    if dest_aw.parent.exists():
+        shutil.rmtree(dest_aw.parent)
+    shutil.copytree(ds.aw, dest_aw, ignore=shutil.ignore_patterns("loglog_transients"))
+    (dest_aw / "loglog_transients").mkdir()
+
+    time_h = ds.df_bhp["Time"].to_numpy(float)
+    pressure = synthetic.synthetic_pressure(model, fit, time_h, steps, noise=args.synthetic_noise, seed=args.seed)
+    t0 = ds.df_bhp["Timestamp"].iloc[0]
+
+    original = safe_read_pickle(ds.bhp_path)
+    index = pd.DatetimeIndex(ds.df_bhp["Timestamp"], name=original.index.name)
+    pd.Series(pressure, index=index, name=original.name).to_pickle(dest_aw / ds.bhp_path.name)
+
+    # resampled display copies of the pressure: same timestamps, values from the synthetic series
+    stem = ds.bhp_path.stem
+    for f in sorted((dest_aw / "resampled").glob(f"{stem}_*.pkl")) if (dest_aw / "resampled").is_dir() else []:
+        try:
+            half_bin = pd.to_timedelta(f.stem[len(stem) + 1:]) / 2
+            r = safe_read_pickle(f)
+            at = ((r.index - half_bin) - t0).total_seconds().to_numpy() / 3600
+            pd.Series(np.interp(at, time_h, pressure), index=r.index, name=r.name).to_pickle(f)
+        except (ValueError, AttributeError):
+            f.unlink()
+
+    # results computed from the old loglogs no longer apply: drop them
+    removed = []
+    if (dest_aw / "_info.csv").is_file():
+        plabel = ds.bhp_path.stem[len(ds.well) + 1:]
+        removed = _rewrite_info_csv(
+            dest_aw / "_info.csv", keep_row=lambda r: r.get("group") not in DERIVED_GROUPS,
+            edit_row=lambda r: {**r, "comment": f"synthetic {model}: {description} (bourdet_validation)"}
+            if r.get("label") == plabel else r)
+    removed_labels = {r.get("label") for r in removed}
+    for r in removed:
+        (dest_aw / f"{r.get('well', ds.well)}_{r.get('label')}.pkl").unlink(missing_ok=True)
+    sp = dest_aw / "stable_patterns"
+    if sp.is_dir():
+        for f in sp.glob("*.pkl"):
+            f.unlink()
+        if (sp / "_info.csv").is_file():
+            _rewrite_info_csv(sp / "_info.csv", keep_row=lambda r: False)
+
+    state = copy.deepcopy(ds.state)
+    ti = state["store"]["ti_store"]
+    ti["df_p"] = {"Timestamp": [t.isoformat() for t in ds.df_bhp["Timestamp"]],
+                  "Pressure": [_json_number(v) for v in pressure],
+                  "Time": [_json_number(v) for v in time_h]}
+    store = state["store"]
+    for key in ("pr_data_store", "pr_figure_store"):
+        if key in store:
+            store[key] = {}
+    if "pr_result_table_state" in state.get("table", {}):
+        state["table"]["pr_result_table_state"] = {"data": [], "selected_rows": []}
+    figures = state.get("figure", {})
+    trace_name = f"{ds.bhp_path.stem[len(ds.well) + 1:]}@{ds.well}"
+    for key, value in list(figures.items()):
+        try:
+            fig = json.loads(value)
+        except (TypeError, ValueError):
+            continue
+        if key in ("loglog_fig", "pr_fig"):
+            fig["data"] = []
+        else:
+            fig["data"] = [tr for tr in fig.get("data", []) if tr.get("name", "").split("@")[0] not in removed_labels]
+            for tr in fig["data"]:
+                if tr.get("name") == trace_name and len(tr.get("y") or []) == len(pressure):
+                    tr["y"] = [_json_number(v) for v in pressure]
+        figures[key] = json.dumps(fig, separators=(",", ":"), ensure_ascii=False)
+    (dest_aw / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    return dest_aw, description, shape
+
+
+def compare_with_stored(ds, outputs):
+    """Recomputed loglogs (public and repo) vs the loglogs stored in the dataset's files."""
+    rows = []
+    for o in outputs:
+        meta = transient_meta(ds, o["t"], o["weighted_rate"])
+        pkl, st = ds.stored_frame(o["t"]["key"], meta["source file"])
+        entry = {"transient": o["t"]["key"], "type": o["t"]["row"]["status"], "file": meta["source file"]}
+        for impl_label, (frame, _exc) in (("public", o["ref"]), ("repo", o["cand"])):
+            for store_label, stored in (("stored pkl", pkl), ("stored state.json", st)):
+                col = f"{impl_label} vs {store_label}"
+                if stored is None or frame is None:
+                    entry[col] = "not stored" if stored is None else "not computed"
+                    continue
+                c = compare_frames(frame[LOGLOG_COLUMNS].reset_index(drop=True).astype(float), stored, 1e-12, 0)
+                entry[col] = "same" if c["equal"] else f"differs (max abs {c['max_abs_diff']:.4g})"
+        if meta.get("mismatches"):
+            entry["metadata"] = "; ".join(f"{k}: stored {a} vs computed {b}" for k, (a, b) in meta["mismatches"].items())
+        rows.append(entry)
+    return rows
+
+
+def process_dataset(ds, kind, ref, cand, args, out, timing_rows, equality_rows, scenarios=True):
+    transients = ds.transients(args.all_transients)
+    print(f"\nDataset {ds.name} ({ds.aw})\n  pressure: {ds.pressure_source}, {len(ds.df_bhp)} points; "
+          f"{len(transients)} of {len(ds.ti_table)} TI transients")
+    for n in ds.notes:
+        print(f"  ! {n}")
+
+    outputs = run_scenario("original", ds, ds.df_bhp, transients, ref, cand, args,
+                           timing_rows, equality_rows, keep_outputs=True)
+    if scenarios:
+        for step in args.densify:
+            step_s = pd.to_timedelta(step).total_seconds()
+            dense = densify(ds.df_bhp, step_s, args.jitter, args.noise, args.seed)
+            print(f"  densified to {step} ({len(dense)} points)")
+            run_scenario(f"densified-{step}", ds, dense, transients, ref, cand, args,
+                         timing_rows, equality_rows, keep_outputs=False)
+
+    info = {"name": ds.name, "kind": kind, "aw": str(ds.aw), "well": ds.well, "pressure_source": ds.pressure_source,
+            "n_pressure_points": len(ds.df_bhp),
+            "time_span_hr": float(ds.df_bhp["Time"].iloc[-1] - ds.df_bhp["Time"].iloc[0]),
+            "rate_file": ds.rate_path.name, "ti_rows": len(ds.ti_table), "computed": len(transients),
+            "notes": list(ds.notes), "outputs": [], "files": ""}
+
+    if kind == "real":
+        dest_root = out / "datasets"
+        aw_ref, files_ref = write_app_outputs(ds, outputs, "ref", dest_root / f"{ds.name}__{ref.tag}" / "_aw",
+                                              args.outputs_only)
+        aw_cand, files_cand = write_app_outputs(ds, outputs, "cand", dest_root / f"{ds.name}__{cand.tag}" / "_aw",
+                                                args.outputs_only)
+        info["stored"] = compare_with_stored(ds, outputs)
+        info["outputs"] = [str(aw_ref.parent), str(aw_cand.parent)]
+    else:
+        # synthetic: the dataset itself gets the public loglogs (as the app would compute them); the repo
+        # results are then checked against those written files
+        aw_ref, files_ref = write_app_outputs(ds, outputs, "ref", ds.aw)
+        ds.stored_loglog = json.loads((ds.aw / "state.json").read_text(encoding="utf-8"))["store"]["ti_store"]["loglog"]
+        ds.stored_info = pd.read_csv(ds.aw / "loglog_transients" / "_info.csv")
+        aw_cand, files_cand = write_app_outputs(ds, outputs, "cand", out / "tmp_repo_outputs" / ds.name / "_aw",
+                                                outputs_only=True)
+        info["stored"] = compare_with_stored(ds, outputs)
+        info["outputs"] = [str(ds.aw.parent)]
+
+    same_files = [k for k in files_ref if k in files_cand and files_ref[k].read_bytes() == files_cand[k].read_bytes()]
+    state_ref = json.loads((aw_ref / "state.json").read_text(encoding="utf-8"))
+    state_cand = json.loads((aw_cand / "state.json").read_text(encoding="utf-8"))
+    same_state = state_ref == state_cand
+    files_ok = len(same_files) == len(files_ref) == len(files_cand) and same_state
+    info["files"] = (f"{len(same_files)} of {len(files_ref)} loglog pkl files byte-identical; "
+                     f"state.json {'identical' if same_state else 'DIFFERENT'}")
+    equality_rows.append({"dataset": ds.name, "scenario": "original", "check": "written app files", "transient": "all",
+                          "equal": files_ok, "bit_identical": files_ok, "detail": info["files"]})
+    if kind != "real":
+        shutil.rmtree(out / "tmp_repo_outputs" / ds.name, ignore_errors=True)
+    print("  outputs: " + "\n           ".join(info["outputs"]) + f"\n  {info['files']}")
+    for e in info["stored"]:
+        bad = {k: v for k, v in e.items() if str(v).startswith("differs")}
+        if bad:
+            print(f"  ! stored loglog #{e['transient']} ({e['file']}) differs from the recomputed one: {bad}")
+    return info, outputs
+
+
 def main(argv=None):
     args = parse_args(argv)
     started = datetime.now(timezone.utc)
-    out = Path(args.out or Path(__file__).resolve().parent / "results" / started.strftime("%Y%m%d-%H%M%S")).resolve()
+    out = Path(args.out or HERE / "results" / started.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    (out / OUTPUT_MARKER).write_text("Output of benchmarks/bourdet_stress_test.py; skipped by dataset search.\n")
+    (out / OUTPUT_MARKER).write_text("Output of bourdet_validation/run_validation.py; skipped by dataset search.\n")
 
     candidate_src = Path(args.candidate_src).resolve()
     print("Resolving implementations")
@@ -752,70 +963,53 @@ def main(argv=None):
 
     datasets = find_datasets(args.paths)
     print(f"Found {len(datasets)} dataset(s)")
-    timing_rows, equality_rows, datasets_info = [], [], []
+    timing_rows, equality_rows, datasets_info, plot_data = [], [], [], {}
     used_names = set()
     for aw in datasets:
         ds = Dataset(aw, args.pressure_source)
         while ds.name in used_names:
             ds.name += "_"
         used_names.add(ds.name)
-        transients = ds.transients(args.all_transients)
-        print(f"\nDataset {ds.name} ({aw})\n  pressure: {ds.pressure_source}, {len(ds.df_bhp)} points; "
-              f"{len(transients)} of {len(ds.ti_table)} TI transients")
-        for n in ds.notes:
-            print(f"  ! {n}")
+        info, outputs = process_dataset(ds, "real", ref, cand, args, out, timing_rows, equality_rows)
+        datasets_info.append(info)
+        plot_data[ds.name] = {"transients": report_html.plot_payload(outputs)}
 
-        outputs = run_scenario("original", ds, ds.df_bhp, transients, ref, cand, args,
-                               timing_rows, equality_rows, keep_outputs=True)
-        for step in args.densify:
-            step_s = pd.to_timedelta(step).total_seconds()
-            dense = densify(ds.df_bhp, step_s, args.jitter, args.noise, args.seed)
-            print(f"  densified to {step} ({len(dense)} points)")
-            run_scenario(f"densified-{step}", ds, dense, transients, ref, cand, args,
-                         timing_rows, equality_rows, keep_outputs=False)
+        if not args.synthetic:
+            continue
+        try:
+            steps = synthetic.rate_steps(ds.w_rate)
+            fit = synthetic.fit_radial(ds.df_bhp["Time"].to_numpy(float), ds.df_bhp["Pressure"].to_numpy(float), steps)
+        except (KeyError, ValueError, np.linalg.LinAlgError) as exc:
+            print(f"  ! cannot build synthetic datasets for {ds.name}: {exc}")
+            continue
+        fit_text = (f"radial fit of {ds.name}: pressure scale A={fit['A']:.4g}, skin={fit['skin']:.3g}, "
+                    f"rmse={fit['rmse']:.3g} over a {fit['pressure_range']:.4g} pressure range")
+        print(f"\nSynthetic datasets on {ds.name}: {fit_text}")
+        for model in args.synthetic:
+            dest_aw, description, shape = build_synthetic_dataset(ds, model, fit, steps, args, out / "synthetic_datasets")
+            sds = Dataset(dest_aw, "pkl")
+            sds.name = dest_aw.parent.name
+            info, outputs = process_dataset(sds, "synthetic", ref, cand, args, out, timing_rows, equality_rows,
+                                             scenarios=False)
+            info.update({"model": model, "model_description": description, "shape": shape, "fit": fit_text})
+            datasets_info.append(info)
+            plot_data[sds.name] = {"model": model, "shape": shape, "transients": report_html.plot_payload(outputs)}
+        shutil.rmtree(out / "tmp_repo_outputs", ignore_errors=True)
 
-        # app-loadable outputs + comparison with what the dataset already stores
-        dest_root = out / "datasets"
-        aw_ref, files_ref = write_app_outputs(ds, outputs, ref, "ref", dest_root, args.outputs_only)
-        aw_cand, files_cand = write_app_outputs(ds, outputs, cand, "cand", dest_root, args.outputs_only)
-        same_files = [k for k in files_ref if k in files_cand and
-                      files_ref[k].read_bytes() == files_cand[k].read_bytes()]
-        state_ref = json.loads((aw_ref / "state.json").read_text(encoding="utf-8"))
-        state_cand = json.loads((aw_cand / "state.json").read_text(encoding="utf-8"))
-        same_state = state_ref == state_cand
-        files_note = (f"{len(same_files)} of {len(files_ref)} loglog pkl files byte-identical; "
-                      f"state.json {'identical' if same_state else 'DIFFERENT'}")
-        equality_rows.append({"dataset": ds.name, "scenario": "original", "check": "written app files",
-                              "transient": "all", "equal": len(same_files) == len(files_ref) == len(files_cand)
-                              and same_state, "bit_identical": len(same_files) == len(files_ref) and same_state,
-                              "detail": files_note})
-        print(f"  outputs: {aw_ref.parent}\n           {aw_cand.parent}\n  {files_note}")
-
-        stored = []
-        for o in outputs:
-            frame = o["ref"][0]
-            meta = transient_meta(ds, o["t"], o["weighted_rate"])
-            pkl, st = ds.stored_frame(o["t"]["key"], meta["source file"])
-            entry = {"transient": o["t"]["key"], "type": o["t"]["row"]["status"], "file": meta["source file"]}
-            for label, frame_stored in (("vs stored pkl", pkl), ("vs stored state.json", st)):
-                if frame_stored is None or frame is None:
-                    entry[label] = "not stored" if frame_stored is None else "not computed"
-                    continue
-                c = compare_frames(frame[LOGLOG_COLUMNS].reset_index(drop=True), frame_stored, 1e-12, 0)
-                entry[label] = "same" if c["equal"] else f"differs (max abs {c['max_abs_diff']:.4g})"
-            if meta.get("mismatches"):
-                entry["metadata"] = "; ".join(f"{k}: stored {a} vs computed {b}" for k, (a, b) in meta["mismatches"].items())
-            stored.append(entry)
-            if any(str(v).startswith("differs") for v in entry.values()):
-                print(f"  ! stored loglog for #{entry['transient']} ({entry['file']}) differs from the recomputed one: "
-                      f"pkl {entry['vs stored pkl']}, state.json {entry['vs stored state.json']}")
-
-        datasets_info.append({"name": ds.name, "aw": str(aw), "well": ds.well, "pressure_source": ds.pressure_source,
-                              "n_pressure_points": len(ds.df_bhp),
-                              "time_span_hr": float(ds.df_bhp["Time"].iloc[-1] - ds.df_bhp["Time"].iloc[0]),
-                              "rate_file": ds.rate_path.name, "ti_rows": len(ds.ti_table), "computed": len(transients),
-                              "notes": ds.notes, "stored": stored, "files": files_note,
-                              "outputs": [str(aw_ref.parent), str(aw_cand.parent)]})
+    edge_named, fuzz_summary, fuzz_failures = [], {}, []
+    if not args.no_edge_cases:
+        print("\nEdge cases")
+        edge_named, fuzz_summary, fuzz_failures = edge_cases.run_all(ref, cand, fuzz=args.fuzz, seed=args.seed)
+        for r in edge_named:
+            flag = "ok " if r["status"].startswith("identical") else "FAIL"
+            print(f"    [{flag}] {r['case']:<46} {r['path']:<19} {r['detail']}")
+        if fuzz_summary.get("count"):
+            print(f"    random inputs: {fuzz_summary['identical']}/{fuzz_summary['count']} identical "
+                  f"({fuzz_summary['vectorized_path']} vectorized, {fuzz_summary['loop_short']} short-input loop, "
+                  f"{fuzz_summary['loop_fallback']} loop fallback)")
+        for r in fuzz_failures[:20]:
+            print(f"    [FAIL] {r['case']} {r['description']} L={r['L']}: {r['detail']}")
+        pd.DataFrame(edge_named + fuzz_failures).to_csv(out / "edge_cases.csv", index=False)
 
     timing = pd.DataFrame(timing_rows)
     equality = pd.DataFrame(equality_rows)
@@ -827,6 +1021,8 @@ def main(argv=None):
     timing.to_csv(out / "timing.csv", index=False)
     equality.to_csv(out / "equality.csv", index=False)
     totals.to_csv(out / "timing_totals.csv", index=False)
+    edges_ok = all(r["status"].startswith("identical") for r in edge_named) and not fuzz_failures
+    passed = bool(equality["equal"].all()) and edges_ok
     run_info = {"started": started.isoformat(timespec="seconds"),
                 "command": " ".join([Path(sys.argv[0]).name] + (argv if argv is not None else sys.argv[1:])),
                 "args": {k: v for k, v in vars(args).items()},
@@ -836,18 +1032,23 @@ def main(argv=None):
                 "implementations": [ref.info(), cand.info()],
                 "datasets": datasets_info,
                 "totals": totals.to_dict(orient="records"),
-                "passed": bool(equality["equal"].all())}
+                "edge_cases": {"named": edge_named, "fuzz": fuzz_summary, "fuzz_failures": fuzz_failures},
+                "passed": passed}
     (out / "run_info.json").write_text(json.dumps(run_info, indent=2, default=str), encoding="utf-8")
     write_report(out, run_info, datasets_info, timing, equality, totals)
+    report = report_html.write(out, run_info, datasets_info, timing, equality, totals, edge_named, fuzz_summary, plot_data)
 
     print("\nTotals (sum of per-transient medians):")
     for _, r in totals.iterrows():
-        print(f"  {r['dataset']:<24} {r['scenario']:<18} n={int(r['n_points']):<9} "
-              f"der {_ms(r['der_ref_s'])} ms -> {_ms(r['der_cand_s'])} ms (x{r['der_speedup']:.2f}, "
-              f"saved {_ms(r['der_saved_s'])} ms) | cal_loglog x{r['pipeline_speedup']:.2f}")
-    verdict = "PASS" if run_info["passed"] else "FAIL"
-    print(f"\n{verdict}: {int(equality['equal'].sum())}/{len(equality)} equality checks passed. Report: {out / 'summary.md'}")
-    return 0 if run_info["passed"] else 1
+        print(f"  {r['dataset'][:44]:<44} {r['scenario']:<16} n={int(r['n_points']):<9} "
+              f"der {_ms(r['der_ref_s'])} ms -> {_ms(r['der_cand_s'])} ms (x{r['der_speedup']:.2f}) "
+              f"| cal_loglog x{r['pipeline_speedup']:.2f}")
+    verdict = "PASS" if passed else "FAIL"
+    print(f"\n{verdict}: {int(equality['equal'].sum())}/{len(equality)} result checks, "
+          f"{sum(r['status'].startswith('identical') for r in edge_named)}/{len(edge_named)} edge cases, "
+          f"{fuzz_summary.get('identical', 0)}/{fuzz_summary.get('count', 0)} random inputs identical.")
+    print(f"Report: {report}")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

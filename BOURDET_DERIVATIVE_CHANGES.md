@@ -1,54 +1,83 @@
 # Vectorized Bourdet derivative (`der`)
 
-Branch `claude/youthful-johnson-v3j184`, commit `b2545f9` on top of `main` (`34b87e1`).
+Branch `claude/youthful-johnson-v3j184`: public pta-learn 1.1.0 merged in, plus a faster `der()` in
+`pta_learn/bourdet_derivative.py`. Tools to validate it against public pta-learn are in `bourdet_validation/`.
 
-## What changed
+## Improvements vs public pta-learn 1.1.0 (short note)
 
-- **`pta_learn/bourdet_derivative.py`**: in `der(df_super, L)`, the per-point Python loop, which used `bisect_right`, is replaced with NumPy array operations.
-  - For every point `i`, the next neighbour is `idx1 = max(i+1, searchsorted(Delta_Time, Delta_Time[i]·e^L, 'right'))`.
-  - The one after is `idx2 = max(idx1+1, searchsorted(Delta_Time, Delta_Time[idx1]·e^L, 'right'))`.
-  - Where `idx2` runs past the end of the data, it falls back to `e^(L/2)`, as the old `else` branch did.
-  - Rows where no valid `idx1` or `idx2` exists are dropped, as before.
-  - The Bourdet formula is unchanged, `(|Δp1|/x1·x2 + |Δp2|/x2·x1)/(x1+x2)/ln(10)`, and now runs on whole arrays.
-  - The `bisect` import is removed.
-- The signature and the output columns (`Superposition, Delta_Pressure, Delta_Time, Derivative`) are unchanged. Each output row is still taken at `idx1`.
-- If two neighbouring points have the same superposition time (a zero `x1`, `x2` or `x1+x2`), it raises `ZeroDivisionError`, as the old loop did.
-- Nothing else changed: `superposition_calculation.py`, `cal_loglog_shut`, `cal_loglog_inj` and all other callers are untouched.
+- **Faster.** `der()` finds every point's neighbours with one vectorized binary search (`np.searchsorted`)
+  instead of a per-point Python loop.
+  - On transients of 1,000+ points, `der` is about 20–30× faster.
+  - The full `cal_loglog_*` call is 8–13× faster on large transients; transient selection and superposition
+    are unchanged.
+  - On the 68–113 point transients in `e2_boundary_case` the gain is 1.5–2×; its 9–10 point transients run
+    the loop at the old speed.
+- **Nothing degraded.** Results are identical to public 1.1.0: values, NaN positions, dtypes and raised
+  errors. Short inputs (< 24 points) keep the old speed, because the original loop is faster there and
+  is used.
+- **Same behaviour on unusual inputs.** Inputs outside the normal pipeline form fall back to the original
+  loop, so they behave exactly as before:
+  - unsorted or NaN `Delta_Time`;
+  - int, float32 or nullable columns.
 
-## New tests: `tests/test_bourdet_derivative.py` (45 tests)
+  An earlier version of this branch differed from public here, and also on empty-result dtypes and on
+  numpy warnings; all of these now match.
 
-- The original loop is kept in the test file as `der_loop_reference`. The new `der` is checked against it (identical rows, values to rtol 1e-12) on synthetic injection transients (`super_time_inj`) and shut-in transients (`super_time_shutin`), for n = 3, 10, 500 and 5000, and L = 0.05, 0.1, 0.2, 0.5 and 1.0.
-- Edge cases: the `e^(L/2)` fallback (checked to actually run), inputs of 0–2 points (empty table with the right columns), and repeated superposition times (`ZeroDivisionError`).
-- The full suite passes, 104 tests. It was run on Python 3.11; `pyproject.toml` requires ≥3.12.
+## What changed in `der`
 
-## Speed
+- **Vectorized path.** Taken when there are at least 24 rows, all three columns are float64, and
+  `Delta_Time` is ascending; this is what `super_time_inj` / `super_time_shutin` produce.
+  - Next neighbour for every point: `idx1 = max(i+1, searchsorted(Delta_Time, Delta_Time[i]·e^L, 'right'))`.
+  - The one after: `idx2 = max(idx1+1, searchsorted(Delta_Time, Delta_Time[idx1]·e^L, 'right'))`.
+  - Where `idx2` runs past the end, it falls back to `e^(L/2)`, as before.
+  - The Bourdet formula is unchanged and runs on whole arrays. numpy warnings are silenced, as the Python
+    loop had none.
+  - An empty result is the same `object`-dtype frame the loop returns.
+- **Loop path.** `_der_loop()` is the original implementation, verbatim, and is used for every other
+  input.
+- **Errors.** Repeated superposition times (zero `x1`, `x2` or `x1+x2`) raise `ZeroDivisionError`, as
+  before.
+- **Unchanged.** The signature, output columns and row selection. `superposition_calculation.py`,
+  `cal_loglog_shut`, `cal_loglog_inj` and all callers are untouched.
 
-About 5× faster at 1,000 points and 20–30× faster at 100,000.
+## Tests: `tests/test_bourdet_derivative.py`
 
-| Points | Old loop | Vectorized |
-|---|---|---|
-| 1,000 | ~2.5 ms | ~0.5 ms |
-| 10,000 | ~20 ms | ~1.2 ms |
-| 100,000 | ~180–275 ms | ~8–10 ms |
+The original loop is kept in the test file as `der_loop_reference`, and every test requires exact equality
+(`assert_frame_equal(check_exact=True)`) with it:
 
-## Data flow to check
+- injection and shut-in transients of 3–5000 points, at five L values;
+- 15 edge-case inputs at five L values, which must also raise no warnings;
+- 400 seeded random inputs;
+- empty inputs, and `ZeroDivisionError` on both paths.
 
-`ti_workflow` transients → `cal_loglog_shut` / `cal_loglog_inj` (`bourdet_derivative.py`) → `super_time_shutin` / `super_time_inj` (`superposition_calculation.py`) → **`der`** → `normal_calc` (`normalization.py:32`, reads the `Delta_Pressure` and `Derivative` columns) → `plot_TI_family` (`ti_misc.py:85`).
+The full suite passes (122 tests in this file).
 
+## Validation against public pta-learn: `bourdet_validation/`
+
+`python bourdet_validation/run_validation.py <datasets>` compares public pta-learn (latest PyPI release) with
+this repository on app datasets (`<dataset>/_aw/state.json` + `<well>_BHP.pkl` / `<well>_RATE.pkl`):
+
+- **Real data:** every loglog transient, an L sweep, and stress copies resampled to 1 min and 10 s.
+- **Synthetic datasets:** eight well-test models (radial, wellbore storage, fracture, dual porosity, sealing
+  fault, channel, closed and constant-pressure boundary) built on top of each dataset.
+- **Edge cases:** 41 named and pipeline cases, plus 3000 random inputs.
+
+It writes app-loadable loglog outputs and an interactive `report.html`. See `bourdet_validation/README.md`.
+
+On `e2_boundary_case` (transient 5 regenerated from the original data) every check passes:
+
+- 399/399 result checks, all bit-identical;
+- 41/41 edge cases;
+- 3000/3000 random inputs.
+
+| Scenario | Points | der public → repo | Speed-up | cal_loglog speed-up |
+|---|---|---|---|---|
+| Original data | 320 | 0.88 → 0.60 ms | ×1.5 | ×1.04 |
+| Resampled to 1 min | 156,694 | 282 → 10.7 ms | ×26 | ×7.9 |
+| Resampled to 10 s | 938,585 | 1,847 → 83 ms | ×22 | ×9.5 |
+
+## Data flow
+
+`ti_workflow` transients → `cal_loglog_shut` / `cal_loglog_inj` → `super_time_shutin` / `super_time_inj` →
+**`der`** → `normal_calc` (`normalization.py`, reads `Delta_Pressure` and `Derivative`) → `plot_TI_family`.
 `feature_extraction.PTAClassifier` and `pattern_recognition` take derivative data as input but don't call `der`.
-
-## Points worth checking
-
-1. **Sorted input:** the new code assumes `Delta_Time` is in ascending order, as the old `bisect` code did. This holds when `Time` is sorted. Check that every upstream path sorts it and that no transient has duplicate timestamps.
-2. **Output dtypes and index:** columns are now always float64, including when the result is empty. Previously an empty result had `object` columns. The index is a fresh RangeIndex, same as before. Check that nothing downstream relied on the old dtypes.
-3. **Input conversion:** input columns are converted with `.to_numpy(dtype=float)`. Non-numeric or nullable (`pd.NA`) values would now fail at that conversion, which is earlier than before.
-4. **NaN or inf:** NaN or inf in `Superposition` or `Delta_Pressure` now produces NaN or inf in the result without an error, as the old loop did. NaN in `Delta_Time` breaks `searchsorted` ordering in both versions.
-5. **Error timing:** the zero-division check now runs over all rows before anything is computed. The old loop failed partway through. The result is the same, since both raise and return nothing.
-6. **The `L` values:** confirm the defaults, `L=0.1` for shut-in and `0.2` for injection, and any values passed through the README workflow, behave as expected on real field data, not just the synthetic test data.
-
-## Stress test against public pta-learn
-
-`benchmarks/bourdet_stress_test.py` runs public pta-learn (latest PyPI release, currently 1.1.0) and this
-repository's `der` on real datasets (`<dataset>/_aw/state.json` + `<well>_BHP.pkl` / `<well>_RATE.pkl`).
-It checks that the loglog transients are identical, times `der` and `cal_loglog_*` for both, and writes
-app-loadable `loglog_transients/` and `state.json` for each implementation. See `benchmarks/README.md`.
