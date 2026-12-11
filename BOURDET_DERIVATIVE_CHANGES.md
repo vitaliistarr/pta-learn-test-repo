@@ -45,3 +45,10 @@ About 5× faster at 1,000 points and 20–30× faster at 100,000.
 4. **NaN or inf:** NaN or inf in `Superposition` or `Delta_Pressure` now produces NaN or inf in the result without an error, as the old loop did. NaN in `Delta_Time` breaks `searchsorted` ordering in both versions.
 5. **Error timing:** the zero-division check now runs over all rows before anything is computed. The old loop failed partway through. The result is the same, since both raise and return nothing.
 6. **The `L` values:** confirm the defaults, `L=0.1` for shut-in and `0.2` for injection, and any values passed through the README workflow, behave as expected on real field data, not just the synthetic test data.
+
+## Stress test against public pta-learn
+
+`benchmarks/bourdet_stress_test.py` runs public pta-learn (latest PyPI release, currently 1.1.0) and this
+repository's `der` on real datasets (`<dataset>/_aw/state.json` + `<well>_BHP.pkl` / `<well>_RATE.pkl`).
+It checks that the loglog transients are identical, times `der` and `cal_loglog_*` for both, and writes
+app-loadable `loglog_transients/` and `state.json` for each implementation. See `benchmarks/README.md`.
