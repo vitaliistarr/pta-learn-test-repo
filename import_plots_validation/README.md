@@ -5,7 +5,7 @@ This folder checks two changes in this repository against the public pta-learn r
 SciPy until they are used, and pta-learn's plotting calls no longer leave every figure open in pyplot in
 scripts and batch runs. It measures how much faster the import is and how much memory a batch run keeps, and
 confirms that every result and figure is identical, on the repository's data, your own data, synthetic
-inputs, edge cases and random inputs. It writes an interactive `report.html`.
+inputs, edge cases and random inputs. It writes an interactive `import_plots_validation_report.html`.
 
 | File | What it does |
 |---|---|
@@ -52,7 +52,7 @@ python import_plots_validation/run_validation.py path/to/dataset path/to/groups 
 python import_plots_validation/run_validation.py --import-runs 100 --batch-plots 2000 --batch-runs 20 --repeats 3
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `import_plots_validation/results/<timestamp>/`.
+Open `<out>/import_plots_validation_report.html` in a browser; the default `<out>` is `import_plots_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise.
 
 ### Input format
@@ -127,8 +127,8 @@ fresh-process checks start a new Python interpreter that imports each one as pla
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, KPIs, what changed, import-time chart, first-call chart, batch memory charts, result checks with figures side by side, workflow time, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `import_plots_validation_report.html` | Verdict, KPIs, what changed, import-time chart, first-call chart, batch memory charts, result checks with figures side by side, workflow time, edge cases, inputs |
+| `import_plots_validation_summary.md` | The same results as text |
 | `import_time.csv`, `import_time_runs.csv` | Import time per implementation (summary and every run) and the libraries loaded |
 | `first_use.csv` | Fresh-process import and first-call time per entry point |
 | `batch_memory.csv` | Memory, pyplot figures and live figures sampled through the batch run |

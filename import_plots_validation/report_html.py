@@ -259,7 +259,7 @@ def write(out, run_info, groups, histories, imports, import_raw, first_use, batc
                  + "".join(f"<li>{i}</li>" for i in items) + "</ul></section>")
 
     if imports:
-        parts.append("<section><h2>Import time</h2><p class='sub'>Each run is a new Python interpreter that only runs "
+        parts.append("<section><h2>Speed: import time</h2><p class='sub'>Each run is a new Python interpreter that only runs "
                      "<code>import pta_learn</code>, alternating public and repo, after two untimed runs each "
                      "(bytecode and caches ready). Bottom: what the import loads.</p>")
         if go is not None and import_raw:
@@ -281,7 +281,7 @@ def write(out, run_info, groups, histories, imports, import_raw, first_use, batc
         parts.append("</section>")
 
     if batch:
-        parts.append(f"<section><h2>Memory in a batch run</h2><p class='sub'>One fresh process per implementation with "
+        parts.append(f"<section><h2>Speed: memory in a batch run</h2><p class='sub'>One fresh process per implementation with "
                      f"the Agg backend: {batch[0]['plots']} <code>PTAClassifier.plot</code> calls on the reference "
                      f"transients, then {batch[0]['runs']} full PatternRecognition runs (detect_features + "
                      "get_stable_pattern), with no <code>plt.close</code> by the caller.</p>")
@@ -315,7 +315,7 @@ def write(out, run_info, groups, histories, imports, import_raw, first_use, batc
     parts.append("</section>")
 
     if not timing.empty:
-        parts.append("<section><h2>Workflow time (warm process)</h2><p class='sub'>The numeric code did not change, so "
+        parts.append("<section><h2>Speed: workflow time (warm process)</h2><p class='sub'>The numeric code did not change, so "
                      "these should match within noise; this guards against the placeholders slowing anything down. "
                      f"Median of {run_info['args']['repeats']} run(s) after a warm-up call.</p>")
         if go is not None:
@@ -370,5 +370,5 @@ def write(out, run_info, groups, histories, imports, import_raw, first_use, batc
                  f"matplotlib {_esc(env['matplotlib'])}, scikit-learn {_esc(env['scikit-learn'])}, scikit-optimize "
                  f"{_esc(env['scikit-optimize'])}, {_esc(env['platform'])}, {env['cpu_count']} CPUs<br>"
                  f"Command: <code>{_esc(run_info['command'])}</code></footer></section></main></body></html>")
-    (out / "report.html").write_text("".join(parts), encoding="utf-8")
-    return out / "report.html"
+    (out / "import_plots_validation_report.html").write_text("".join(parts), encoding="utf-8")
+    return out / "import_plots_validation_report.html"

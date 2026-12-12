@@ -15,7 +15,7 @@ and checks:
   and stress variants: PTAClassifier, PatternRecognition, ti_workflow, TPMR, compute_scores, ti_misc plots;
 * edge cases and random inputs (edge_cases.py), including what a user can still reach through pyplot.
 
-Writes report.html, summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
+Writes import_plots_validation_report.html, import_plots_validation_summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
 passes, 1 otherwise.
 """
 from __future__ import annotations
@@ -802,7 +802,7 @@ def write_summary(out, run_info, imports, first_use, batch, timing, totals, equa
     other = [r for r in edge_rows if not r["status"].startswith("identical")]
     lines.append("\n## Edge cases that are not identical\n")
     lines.append(_md_table(pd.DataFrame(other)))
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "import_plots_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------
