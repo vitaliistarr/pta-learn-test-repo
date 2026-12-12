@@ -6,6 +6,7 @@ import plotly.express as px
 
 from scipy.interpolate import interp1d
 from itertools import combinations
+from math import comb
 import time as time_lib
 from sklearn.linear_model import LinearRegression
 
@@ -166,7 +167,7 @@ class PatternRecognition():
 
             self.combined_dist.append(combined_dist)
 
-    def get_interval(self, minimum_interval_length = 0.3, max_number_of_transients_to_drop = 2):
+    def get_interval(self, minimum_interval_length = 0.3, max_number_of_transients_to_drop = 2, search='exhaustive'):
         """
         Detect and get stable pattern intervals for each flow regime.
 
@@ -183,88 +184,42 @@ class PatternRecognition():
         --------
         minimum_interval_length: float
             Minimum logarithmic time duration of stable pattern to detect.
+        max_number_of_transients_to_drop: int
+            Largest number of transients left out of the comparison before giving up.
+        search: str
+            'exhaustive' (default) tries every subset of transients at each number of transients left out, as
+            pta-learn always has; the subsets are scored together with NumPy, with the same results.
+            'greedy' (opt-in) leaves out one more transient at a time: at each level it tries removing each
+            transient of the subset kept at the previous level and keeps the one with the longest common
+            regime run. It tries about N^2 / 2 subsets instead of 2^N, but can find a different pattern, find
+            it after leaving out more transients, or miss it.
 
         See also:
         --------
         combine_distances: process output distance object from PTAClassifier.
         compute_confidence: convert underlying feature similarities into a certain confidence/likelihood.
         """
-        def extract_true_intervals(arr):
-            intervals = []
-            start = None
-            for i, value in enumerate(arr):
-                if value and start is None:
-                    start = i
-                elif not value and start is not None:
-                    intervals.append((start, i - 1))
-                    start = None
-            # Check if the last interval continues until the end of the array
-            if start is not None:
-                intervals.append((start, len(arr) - 1))
-
-            return intervals
-
-        def detect_patterns(data, regime):
-            detected_patterns = np.array([False] * len(data), dtype=bool)
-            for i,row in enumerate(data.values):
-                if all(x == regime for x in row):
-                    detected_patterns[i] = True
-
-            return detected_patterns
-
-        def select_transients_to_process(arr, num_extracted):
-            variations_extracted = []
-            variations_left = []
-            for indices in combinations(range(len(arr)), num_extracted):
-                extracted_values = [arr[i] for i in indices]
-                left_values = [arr[i] for i in range(len(arr)) if i not in indices]
-                variations_extracted.append(extracted_values)
-                variations_left.append(left_values)
-
-            return variations_extracted, variations_left
-
+        if search not in ('exhaustive', 'greedy'):
+            raise ValueError(f"search must be 'exhaustive' or 'greedy', got {search!r}")
         self.combine_distances()
         self.confidence = dict()
         self.pattern_recognized = False
         self.exit_cycle = False
         num_of_transients_to_drop = 0
         t = time_lib.time()
+        subsets = _SubsetSearch(self.output)
+        regime_columns = list(self.stable_pattern_intervals.columns)
         # Find max pattern duration for each regime. Stores data in NxR matrix: N-iteration, R-regime
         while not self.exit_cycle:
 
             print(f'Drop number = {num_of_transients_to_drop}')
-            dropped_transients, variation_of_selected_transients = select_transients_to_process(self.output, num_of_transients_to_drop)
-            max_durations = np.zeros(shape=(len(variation_of_selected_transients), 3))
-            start_end = np.zeros(shape=(len(variation_of_selected_transients), 3, 2))
-
-            for iteration, selected_transients in enumerate(variation_of_selected_transients):
-
-                t_min = max([result['Time'].values[0] for result in selected_transients])
-                t_max = min([result['Time'].values[-1] for result in selected_transients])
-                time = np.logspace(np.log10(t_min), np.log10(t_max), num=500)
-                resampled_results = pd.DataFrame()
-                for t_num, result in enumerate(selected_transients):
-                    synth_regime_func = interp1d(result['Time'].values, result['Regime'].values, kind='linear',
-                                                 fill_value='extrapolate')
-                    resampled_results[f'Transient_{t_num + 1}'] = synth_regime_func(time)
-
-                for i,r in enumerate(self.stable_pattern_intervals.columns):
-                    detected_patterns = detect_patterns(resampled_results, i)
-                    if np.any(detected_patterns):
-                        true_intervals = extract_true_intervals(detected_patterns)
-                        durations = []
-                        for true_interval in true_intervals:
-                            duration = np.log10(time[true_interval[1]]) - np.log10(time[true_interval[0]]) # Get logtime duration
-                            durations.append(duration)
-
-                        start = time[true_intervals[np.argmax(durations)][0]]
-                        end = time[true_intervals[np.argmax(durations)][1]]
-                        if abs(np.log10(end) - np.log10(start)) >= minimum_interval_length:
-                            print(f'Stable pattern {(i, r)} detected, duration: {max(durations)}')
-                            max_durations[iteration,i] = max(durations)
-                            start_end[iteration,i] = np.array([start,end])
-                            self.pattern_recognized = True
-                            self.exit_cycle = True
+            max_durations, start_end, detected = subsets.search_level(num_of_transients_to_drop, regime_columns,
+                                                                      minimum_interval_length, search)
+            for i, r, duration in detected:
+                print(f'Stable pattern {(i, r)} detected, duration: {duration}')
+            if detected:
+                self.pattern_recognized = True
+                self.exit_cycle = True
 
             if self.pattern_recognized:
                 print(f'Pattern recognized, max_durations array {max_durations}')
@@ -437,7 +392,7 @@ class PatternRecognition():
 
         return confidence
 
-    def get_stable_pattern(self, minimum_interval_length = 0.3, figsize=(10,5)):
+    def get_stable_pattern(self, minimum_interval_length = 0.3, figsize=(10,5), search='exhaustive'):
         """
         Get deterministic pattern recognition results.
 
@@ -447,6 +402,9 @@ class PatternRecognition():
         --------
         minimum_interval_length: float
             Minimum logarithmic time duration of stable pattern to detect.
+        search: str
+            'exhaustive' (default) or 'greedy' (opt-in, faster for many transients, can change results);
+            see get_interval.
 
         Returns
         --------
@@ -455,7 +413,7 @@ class PatternRecognition():
         """
         # If not found, recursively eliminate till 2 trnasients are left
         self.get_interval(minimum_interval_length = minimum_interval_length,
-                          max_number_of_transients_to_drop = len(self.output)-2)
+                          max_number_of_transients_to_drop = len(self.output)-2, search=search)
 
         regime = np.array([])
         time = np.array([])
@@ -566,3 +524,286 @@ class PatternRecognition():
                     result.to_excel(writer, sheet_name=f'Transient_{i+1}')
                 if self.pattern_recognized:
                     self.stable_pattern_intervals.to_excel(writer, sheet_name='Stable pattern interval')
+
+
+_GRID_POINTS = 500           # resampling points per subset of transients (as in get_interval)
+_CHUNK_ELEMENTS = 1 << 24    # bound on the temporary (subsets x transients x packed bits) array
+_POPCOUNT = np.array([bin(b).count('1') for b in range(256)], dtype=np.int64)
+
+
+class _SubsetSearch:
+    """Exhaustive stable-pattern search of PatternRecognition.get_interval, scored with NumPy.
+
+    get_interval tries every subset of the transients that leaves out `k` of them, resamples each kept
+    transient's regime labels on a log-time grid that spans the kept transients' common time range, and looks
+    for the longest run of grid points where every kept transient has the same regime. This class gives the
+    same per-subset results in one pass per level:
+
+    * every subset whose common range starts and ends at the same times shares one grid, and there are at most
+      N^2 distinct grids, so each transient is interpolated once per grid (the same interp1d call get_interval
+      makes, so the labels are bit-for-bit the same);
+    * "all kept transients have regime r at this grid point" is a bitwise AND of packed boolean rows;
+    * runs, durations and the first longest run are taken with array operations, from log10 values computed
+      with the same scalar np.log10 calls get_interval makes.
+
+    Inputs the fast path does not cover (non-float64 time, non-numeric regimes, non-finite or non-positive time
+    limits, a level that keeps no transient, another number of regime columns) go through `_reference_level`,
+    which is get_interval's original loop.
+    """
+
+    def __init__(self, outputs):
+        self.outputs = outputs
+        self.n = len(outputs)
+        self._limits = None
+        self._interp = {}
+        self._grids = {}
+        self._greedy_parent = None
+
+    # -- original loop -------------------------------------------------------------------------------
+    def _reference_subsets(self, kept, regime_columns, minimum_interval_length):
+        """get_interval's original loop over the given subsets (lists of kept transient indices)."""
+        def extract_true_intervals(arr):
+            intervals = []
+            start = None
+            for i, value in enumerate(arr):
+                if value and start is None:
+                    start = i
+                elif not value and start is not None:
+                    intervals.append((start, i - 1))
+                    start = None
+            if start is not None:
+                intervals.append((start, len(arr) - 1))
+            return intervals
+
+        def detect_patterns(data, regime):
+            detected_patterns = np.array([False] * len(data), dtype=bool)
+            for i, row in enumerate(data.values):
+                if all(x == regime for x in row):
+                    detected_patterns[i] = True
+            return detected_patterns
+
+        variation_of_selected_transients = [[self.outputs[i] for i in subset] for subset in kept]
+        max_durations = np.zeros(shape=(len(variation_of_selected_transients), 3))
+        start_end = np.zeros(shape=(len(variation_of_selected_transients), 3, 2))
+        detected = []
+        for iteration, selected_transients in enumerate(variation_of_selected_transients):
+            t_min = max([result['Time'].values[0] for result in selected_transients])
+            t_max = min([result['Time'].values[-1] for result in selected_transients])
+            time = np.logspace(np.log10(t_min), np.log10(t_max), num=_GRID_POINTS)
+            resampled_results = pd.DataFrame()
+            for t_num, result in enumerate(selected_transients):
+                synth_regime_func = interp1d(result['Time'].values, result['Regime'].values, kind='linear',
+                                             fill_value='extrapolate')
+                resampled_results[f'Transient_{t_num + 1}'] = synth_regime_func(time)
+            for i, r in enumerate(regime_columns):
+                detected_patterns = detect_patterns(resampled_results, i)
+                if np.any(detected_patterns):
+                    true_intervals = extract_true_intervals(detected_patterns)
+                    durations = []
+                    for true_interval in true_intervals:
+                        duration = np.log10(time[true_interval[1]]) - np.log10(time[true_interval[0]])
+                        durations.append(duration)
+                    start = time[true_intervals[np.argmax(durations)][0]]
+                    end = time[true_intervals[np.argmax(durations)][1]]
+                    if abs(np.log10(end) - np.log10(start)) >= minimum_interval_length:
+                        detected.append((iteration, i, r, max(durations)))
+                        max_durations[iteration, i] = max(durations)
+                        start_end[iteration, i] = np.array([start, end])
+        return max_durations, start_end, detected
+
+    # -- fast path -----------------------------------------------------------------------------------
+    def _time_limits(self):
+        """First and last time of every transient, read as get_interval reads them (raises the same errors)."""
+        if self._limits is None:
+            first = [result['Time'].values[0] for result in self.outputs]
+            last = [result['Time'].values[-1] for result in self.outputs]
+            self._limits = (first, last)
+        return self._limits
+
+    def _fast_path_ok(self, n_kept, regime_columns):
+        """True when the fast path reproduces get_interval exactly; any doubt sends the level to the original loop,
+        which then raises whatever the original raises."""
+        if len(regime_columns) != 3 or n_kept < 1:
+            return False
+        try:
+            for result in self.outputs:
+                t, r = result['Time'], result['Regime']
+                if not isinstance(t, pd.Series) or not isinstance(r, pd.Series):
+                    return False
+                if not isinstance(t.dtype, np.dtype) or t.dtype != np.float64:
+                    return False
+                if not isinstance(r.dtype, np.dtype) or r.dtype.kind not in 'iuf':
+                    return False
+            first, last = self._time_limits()
+            lim = np.array(first + last, dtype=np.float64)
+        except Exception:
+            return False
+        return bool(np.all(np.isfinite(lim)) and np.all(lim > 0))
+
+    def _interpolator(self, i):
+        f = self._interp.get(i)
+        if f is None:
+            result = self.outputs[i]
+            f = interp1d(result['Time'].values, result['Regime'].values, kind='linear', fill_value='extrapolate')
+            self._interp[i] = f
+        return f
+
+    def _grid(self, lo, hi):
+        """Grid for the subsets whose common range is [first[lo], last[hi]]: times, log10 times, packed matches."""
+        key = (lo, hi)
+        g = self._grids.get(key)
+        if g is None:
+            first, last = self._time_limits()
+            time = np.logspace(np.log10(first[lo]), np.log10(last[hi]), num=_GRID_POINTS)
+            values = np.empty((self.n, _GRID_POINTS))
+            for i in range(self.n):
+                values[i] = self._interpolator(i)(time)
+            packed = np.stack([np.packbits(values == r, axis=1) for r in range(3)])
+            g = {'time': time, 'log10': None, 'packed': packed}
+            self._grids[key] = g
+        return g
+
+    @staticmethod
+    def _log10(g):
+        if g['log10'] is None:
+            # same scalar np.log10 calls as get_interval, so the durations are bit-for-bit the same
+            g['log10'] = np.array([np.log10(x) for x in g['time']])
+            if not np.all(np.isfinite(g['log10'])):
+                raise _FallBack
+        return g['log10']
+
+    def search_level(self, num_to_drop, regime_columns, minimum_interval_length, search='exhaustive'):
+        """Results of one get_interval level (num_to_drop transients left out of every subset).
+
+        Returns max_durations (subsets x 3), start_end (subsets x 3 x 2) and the detections as
+        (regime index, regime name, duration) in the order get_interval prints them.
+        search='greedy' scores only the subsets that leave one more transient out of the previous level's
+        chosen subset (see PatternRecognition.get_interval).
+        """
+        if search == 'greedy' and 0 < num_to_drop < self.n - 1:
+            return self._greedy_level(num_to_drop, regime_columns, minimum_interval_length)
+        if num_to_drop > self.n:
+            kept = []
+        else:
+            n_sub, k = comb(self.n, num_to_drop), num_to_drop
+            dropped = np.array(list(combinations(range(self.n), k)), dtype=np.intp).reshape(n_sub, k)
+            mask = np.ones((n_sub, self.n), dtype=bool)
+            mask[np.repeat(np.arange(n_sub), k), dropped.ravel()] = False
+            kept = np.nonzero(mask)[1].reshape(n_sub, self.n - k)      # ascending kept indices per subset
+        max_durations, start_end, detected = self._score(kept, regime_columns, minimum_interval_length)
+        return max_durations, start_end, [d[1:] for d in detected]
+
+    def _score(self, kept, regime_columns, minimum_interval_length):
+        """Score subsets (rows of kept transient indices, ascending): get_interval's per-subset results."""
+        if len(kept) and self._fast_path_ok(len(kept[0]), regime_columns):
+            try:
+                return self._fast_subsets(np.asarray(kept, dtype=np.intp), regime_columns, minimum_interval_length)
+            except _FallBack:
+                pass
+        return self._reference_subsets([list(map(int, k)) for k in kept], regime_columns, minimum_interval_length)
+
+    def _greedy_level(self, num_to_drop, regime_columns, minimum_interval_length):
+        """Opt-in N^2 search: try leaving out each transient of the previous level's chosen subset.
+
+        When nothing is detected, the subset with the longest common run (any regime, any length; first one on
+        a tie) is carried to the next level.
+        """
+        parent = self._greedy_parent if self._greedy_parent is not None else list(range(self.n))
+        kept = np.array([[i for i in parent if i != d] for d in parent], dtype=np.intp)
+        max_durations, start_end, hits = self._score(kept, regime_columns, -np.inf)
+        keep = np.zeros(max_durations.shape, dtype=bool)
+        detected = []
+        for sub, i, r, duration in hits:
+            if abs(np.log10(start_end[sub, i, 1]) - np.log10(start_end[sub, i, 0])) >= minimum_interval_length:
+                keep[sub, i] = True
+                detected.append((i, r, duration))
+        if not detected:
+            self._greedy_parent = list(kept[int(np.argmax(max_durations.max(axis=1)))])
+        return np.where(keep, max_durations, 0.0), np.where(keep[..., None], start_end, 0.0), detected
+
+    def _fast_subsets(self, kept, regime_columns, minimum_interval_length):
+        n_sub, m = kept.shape
+        n = self.n
+        first, last = self._time_limits()
+        t0 = np.array(first, dtype=np.float64)
+        t1 = np.array(last, dtype=np.float64)
+        # transient that sets the common start (latest first time) and end (earliest last time); ties share a value
+        lo = kept[np.arange(n_sub), np.argmax(t0[kept], axis=1)]
+        hi = kept[np.arange(n_sub), np.argmin(t1[kept], axis=1)]
+        # one key per distinct (start value, end value): transients with equal limits share a grid
+        lo_key = np.unique(t0, return_inverse=True)[1][lo]
+        hi_key = np.unique(t1, return_inverse=True)[1][hi]
+        grid_id = lo_key * n + hi_key
+        max_durations = np.zeros(shape=(n_sub, 3))
+        start_end = np.zeros(shape=(n_sub, 3, 2))
+        hits = []                                             # (subset, regime) detections
+        order = np.argsort(grid_id, kind='stable')
+        bounds = np.flatnonzero(np.diff(grid_id[order])) + 1
+        for members in np.split(order, bounds):
+            g = self._grid(int(lo[members[0]]), int(hi[members[0]]))
+            step = max(1, _CHUNK_ELEMENTS // max(1, m * g['packed'].shape[2]))
+            for c in range(0, len(members), step):
+                rows = members[c:c + step]
+                sel = kept[rows]
+                for r in range(3):
+                    both = np.bitwise_and.reduce(g['packed'][r][sel], axis=1)
+                    any_hit = both.any(axis=1)
+                    if not any_hit.any():
+                        continue
+                    self._score_runs(g, rows[any_hit], both[any_hit], r, minimum_interval_length,
+                                     max_durations, start_end, hits)
+        hits.sort()
+        detected = [(s, r, regime_columns[r], max_durations[s, r]) for s, r in hits]
+        return max_durations, start_end, detected
+
+    @staticmethod
+    def _longest_possible(g):
+        """For an increasing grid: an upper bound on the log-time span of any run of L grid points, L = 0..500.
+
+        A subset with c matching points cannot have a run longer than the bound at c, so subsets whose bound is
+        below minimum_interval_length cannot be detected and need no run search. The bound is (L - 1) times the
+        largest grid step, widened well beyond rounding. None when the grid is not increasing.
+        """
+        if 'span' not in g:
+            lg = _SubsetSearch._log10(g)
+            steps = np.diff(lg)
+            span = None
+            if np.all(steps > 0):
+                span = np.arange(-1, _GRID_POINTS, dtype=np.float64).clip(0) * steps.max() * (1 + 1e-9) + 1e-12
+            g['span'] = span
+        return g['span']
+
+    @staticmethod
+    def _score_runs(g, subsets, packed, r, minimum_interval_length, max_durations, start_end, hits):
+        span = _SubsetSearch._longest_possible(g)
+        if span is not None:
+            possible = span[_POPCOUNT[packed].sum(axis=1)] >= minimum_interval_length
+            if not possible.all():
+                subsets, packed = subsets[possible], packed[possible]
+                if not len(subsets):
+                    return
+        ok = np.unpackbits(packed, axis=1, count=_GRID_POINTS).view(bool)
+        padded = np.zeros((len(ok), _GRID_POINTS + 2), dtype=bool)
+        padded[:, 1:-1] = ok
+        row_s, s = np.nonzero(ok & ~padded[:, :-2])
+        _, e = np.nonzero(ok & ~padded[:, 2:])
+        lg = _SubsetSearch._log10(g)
+        durations = lg[e] - lg[s]
+        first_run = np.flatnonzero(np.r_[True, row_s[1:] != row_s[:-1]])
+        row_max = np.maximum.reduceat(durations, first_run)
+        is_max = durations == np.repeat(row_max, np.diff(np.r_[first_run, len(durations)]))
+        best = np.flatnonzero(is_max)
+        best = best[np.r_[True, row_s[best][1:] != row_s[best][:-1]]]   # first longest run per subset
+        bs, be = s[best], e[best]
+        dur = durations[best]
+        passed = np.abs(lg[be] - lg[bs]) >= minimum_interval_length
+        time = g['time']
+        for j in np.flatnonzero(passed):
+            sub = subsets[row_s[best[j]]]
+            max_durations[sub, r] = dur[j]
+            start_end[sub, r] = np.array([time[bs[j]], time[be[j]]])
+            hits.append((int(sub), r))
+
+
+class _FallBack(Exception):
+    """Input the fast path does not reproduce exactly; the level is redone with the original loop."""
