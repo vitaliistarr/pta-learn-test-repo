@@ -3,7 +3,7 @@
 This folder checks the faster pattern search in `PatternRecognition.get_interval` / `get_stable_pattern` in this
 repository against the public pta-learn release (latest on PyPI): same stable patterns, how much faster, on the
 repository's reference data, synthetic transients with many derivative slopes, well-test models, stress variants,
-detection-level groups that force the full search, and edge cases. It writes an interactive `report.html`.
+detection-level groups that force the full search, and edge cases. It writes an interactive `pattern_search_validation_report.html`.
 
 | File | What it does |
 |---|---|
@@ -36,7 +36,7 @@ python pattern_search_validation/run_validation.py path/to/data --synthetic-grou
     --stress none --labels none --repo-only-sizes none
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `pattern_search_validation/results/<timestamp>/`.
+Open `<out>/pattern_search_validation_report.html` in a browser; the default `<out>` is `pattern_search_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise.
 
 ### Which implementations are compared
@@ -100,8 +100,8 @@ Pickles are read with a loader that only accepts numpy and pandas objects.
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, KPIs, what changed, search time and speed-up charts, totals, sortable per-group table, stable patterns (public vs repo) for a selection of groups, result checks, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `pattern_search_validation_report.html` | Verdict, KPIs, what changed, search time and speed-up charts, totals, sortable per-group table, stable patterns (public vs repo) for a selection of groups, result checks, edge cases, inputs |
+| `pattern_search_validation_summary.md` | The same results as text |
 | `timing.csv`, `timing_totals.csv` | Per group and per scenario: transients, public / repo / greedy search time, speed-up, time saved, `get_stable_pattern` time |
 | `equality.csv` | Every comparison (group, `get_stable_pattern` or `get_interval` at a minimum length) and its outcome |
 | `patterns.csv` | Per group: whether public found a pattern, how many transients it left out, the intervals and confidence, whether the repo and the greedy search match |

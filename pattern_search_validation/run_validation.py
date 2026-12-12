@@ -18,7 +18,7 @@ the printed search log. It times both. Inputs:
 detect_features (unchanged here) runs once per group with public pta-learn; both searches get that output.
 The repository's opt-in search='greedy' is run too and reported separately: it is not expected to match.
 
-Writes report.html, summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
+Writes pattern_search_validation_report.html, pattern_search_validation_summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
 passes, 1 otherwise.
 """
 from __future__ import annotations
@@ -644,7 +644,7 @@ def write_summary(out, run_info, timing, totals, equality, patterns, edge_rows, 
     bad_edges = [r for r in edge_rows if not r["status"].startswith("identical")]
     lines.append("\n## Edge cases that differ\n")
     lines.append(_md_table(pd.DataFrame(bad_edges)))
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "pattern_search_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------
