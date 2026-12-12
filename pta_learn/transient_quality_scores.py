@@ -3,6 +3,124 @@ import pandas as pd
 from datetime import timedelta
 from scipy.stats import wilcoxon
 
+try:
+    # scipy.stats.wilcoxon is _wilcoxon._wilcoxon_nd behind a generic axis/NaN wrapper whose set-up costs
+    # more than the test itself on short series. For 1-D finite float64 samples of equal length the wrapper
+    # passes the arrays through unchanged, so the core gives the same result. Used only on the scipy
+    # minor version this was checked against; any other version calls scipy.stats.wilcoxon.
+    import scipy as _scipy
+    from scipy.stats import _wilcoxon as _scipy_wilcoxon
+    from scipy.stats._stats_py import _rankdata as _scipy_rankdata
+    if _scipy.__version__.split('.')[:2] == ['1', '15']:
+        _WILCOXON_CORE = _scipy_wilcoxon._wilcoxon_nd
+        _WILCOXON_STATISTIC = _scipy_wilcoxon._wilcoxon_statistic
+        _RANKDATA = _scipy_rankdata
+    else:
+        _WILCOXON_CORE = _WILCOXON_STATISTIC = _RANKDATA = None
+except (ImportError, AttributeError):
+    _WILCOXON_CORE = _WILCOXON_STATISTIC = _RANKDATA = None
+
+
+def _ns_value(ts, index_tz):
+    """Nanoseconds since the epoch (UTC for tz-aware) of a Timestamp bound, or None when the
+    comparison with the index is not a plain ordered comparison (NaT, tz mismatch, overflow)."""
+    if not isinstance(ts, pd.Timestamp) or ts is pd.NaT:
+        return None
+    if (ts.tz is None) != (index_tz is None):
+        return None
+    try:
+        return int(ts.value)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _signed_rank_permutation_pvalue(x, y):
+    """
+        Two-sided p-value that scipy 1.15's ``wilcoxon(x, y)`` computes for 3 to 13 paired values with
+        ties or zero differences, or None when scipy would use another method (or the shortcut cannot
+        be sure to match it).
+
+        scipy then runs ``scipy.stats.permutation_test`` over all 2**n sign flips of the differences
+        (zeros set to NaN first) and recomputes the signed-rank statistic for each flip, which takes
+        hundreds of milliseconds per test. Flipping signs does not change the ranks of ``|d|``, so each
+        flip's statistic is the sum of the ranks of the differences it makes positive. Ranks are whole or
+        half numbers, so all these sums are exact in floating point; they are counted here by dynamic
+        programming over the doubled ranks, and the p-value is formed with the same comparisons
+        (including scipy's relative tolerance) and the same arithmetic as ``permutation_test``.
+    """
+    n = x.shape[0]
+    d = x - y
+    n_zero = np.sum(d == 0)
+    # scipy's own statistic: sets zeros in d to NaN, returns the observed statistic and the tie flag
+    r_plus, _, _, _, _, has_ties = _WILCOXON_STATISTIC(d, 'auto', 'wilcox')
+    if not (has_ties or n_zero > 0):
+        return None                               # exact null distribution: left to scipy
+    ranks = _RANKDATA(np.abs(d), 'average')
+    observed = r_plus
+    valid = ~np.isnan(d)
+    doubled = 2 * ranks[valid]
+    if (not np.isfinite(ranks).all() or not np.isfinite(observed)
+            or not (doubled == np.round(doubled)).all()):
+        return None
+    # number of sign flips per value of the doubled statistic (each NaN entry doubles every count)
+    counts = np.zeros(int(doubled.sum()) + 1, dtype=np.int64)
+    counts[0] = 1
+    for step in doubled.astype(np.int64):      # ranks are >= 1, so every step is >= 2
+        counts[step:] = counts[step:] + counts[:-step]
+    counts = counts * (2 ** int((~valid).sum()))
+    null_values = np.arange(counts.size) / 2      # exact halves, as the sums scipy computes
+    n_resamples = 2 ** n
+    gamma = np.abs(np.finfo(np.float64).eps * 100 * observed)
+    p_less = counts[null_values <= observed + gamma].sum() / n_resamples
+    p_greater = counts[null_values >= observed - gamma].sum() / n_resamples
+    return np.clip(np.minimum(p_less, p_greater) * 2, 0, 1)
+
+
+def _wilcoxon_pvalue(x, y):
+    """
+        p-value of ``scipy.stats.wilcoxon(x, y, alternative='two-sided')``.
+
+        Short-cuts scipy's input wrapper (see ``_WILCOXON_CORE``) when both samples are 1-D float64
+        arrays of the same length (3 or more) with only finite values, and replaces scipy's sign-flip
+        permutation test for 13 or fewer pairs with ties or zeros by an exact count
+        (``_signed_rank_permutation_pvalue``). Anything else goes through ``scipy.stats.wilcoxon``
+        itself, including its exceptions.
+    """
+    if (_WILCOXON_CORE is not None
+            and type(x) is np.ndarray and type(y) is np.ndarray
+            and x.dtype == np.float64 and y.dtype == np.float64
+            and x.ndim == 1 and y.ndim == 1 and x.shape == y.shape and x.shape[0] > 2
+            and np.isfinite(x).all() and np.isfinite(y).all()):
+        if x.shape[0] <= 13:
+            p = _signed_rank_permutation_pvalue(x, y)
+            if p is not None:
+                return p
+        return _WILCOXON_CORE(x, y, 'wilcox', False, 'two-sided', 'auto', 0).pvalue
+    _, p = wilcoxon(x, y, alternative='two-sided')
+    return p
+
+
+def _time_window(series, start_ts, end_ts):
+    """
+        Rows of ``series`` with ``start_ts <= index < end_ts``.
+
+        Same result as ``series[(series.index >= start_ts) & (series.index < end_ts)]``. When the index is
+        a sorted nanosecond DatetimeIndex without NaT and both bounds are Timestamps, the rows form one
+        contiguous block, found with two binary searches instead of two comparisons over the whole series.
+        Any other input uses the boolean mask itself.
+    """
+    index = series.index
+    if (isinstance(index, pd.DatetimeIndex) and index.unit == 'ns'
+            and index.is_monotonic_increasing and not index.hasnans):
+        lo = _ns_value(start_ts, index.tz)
+        hi = _ns_value(end_ts, index.tz)
+        if lo is not None and hi is not None:
+            values = index.asi8
+            first = int(np.searchsorted(values, lo, side='left'))
+            last = int(np.searchsorted(values, hi, side='left'))
+            return series.iloc[first:max(first, last)]
+    return series[(index >= start_ts) & (index < end_ts)]
+
 
 def extract_pressure_features(start_ts, end_ts, pressure, window=12):
     """
@@ -39,7 +157,7 @@ def extract_pressure_features(start_ts, end_ts, pressure, window=12):
                 Ratio of net pressure change to total path traveled, ranging from 0 to 1.
                 Higher values indicate more direct (efficient) pressure trends.
     """
-    pressure_transient = pressure[(pressure.index >= start_ts) & (pressure.index < end_ts)]
+    pressure_transient = _time_window(pressure, start_ts, end_ts)
 
     # Handle insufficient data
     if len(pressure_transient) < 2:
@@ -122,8 +240,8 @@ def extract_rate_features(start_ts, end_ts, duration_hr, rate):
     td_time = start_ts - timedelta(hours=duration_hr)
 
     # Extract relevant rate time windows
-    rate_transient = rate[(rate.index >= start_ts) & (rate.index < end_ts)]
-    rate_td_time = rate[(rate.index >= td_time) & (rate.index < start_ts)]
+    rate_transient = _time_window(rate, start_ts, end_ts)
+    rate_td_time = _time_window(rate, td_time, start_ts)
 
     # Variability statistics
     rate_std = float(rate_transient.std())
@@ -174,14 +292,8 @@ def extract_stat_test_results(start_ts, end_ts, duration_hr, rate):
     for scale, suffix in [(1.0, 'full'), (0.5, 'half'), (0.25, 'quarter')]:
         window_hr = duration_hr * scale
 
-        rate_before = rate[
-            (rate.index >= start_ts - timedelta(hours=window_hr)) &
-            (rate.index < start_ts)
-        ]
-        rate_after = rate[
-            (rate.index >= start_ts) &
-            (rate.index < start_ts + timedelta(hours=window_hr))
-        ]
+        rate_before = _time_window(rate, start_ts - timedelta(hours=window_hr), start_ts)
+        rate_after = _time_window(rate, start_ts, start_ts + timedelta(hours=window_hr))
 
         if len(rate_before) > 2 and len(rate_after) > 2:
             # SNR
@@ -197,7 +309,7 @@ def extract_stat_test_results(start_ts, end_ts, duration_hr, rate):
             rb = rate_before.values[-n:]   # last n points before breakpoint
             ra = rate_after.values[:n]     # first n points after breakpoint
             try:
-                _, p_w = wilcoxon(rb, ra, alternative='two-sided')
+                p_w = _wilcoxon_pvalue(rb, ra)
             except ValueError:
                 # degenerate case: all paired differences are zero
                 p_w = np.nan
