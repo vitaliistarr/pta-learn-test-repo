@@ -1,7 +1,10 @@
 import numpy as np
 import pandas as pd
-from scipy.signal import find_peaks
-from kneebow.rotor import Rotor
+
+# Heavy libraries load on first use (see _lazy.py); the names behave like the imports they replace.
+from ._lazy import lazy_import as _lazy_import
+_lazy_import(globals(), "find_peaks", "scipy.signal", "find_peaks")
+_lazy_import(globals(), "Rotor", "kneebow.rotor", "Rotor")
 
 
 # Functions inside TPMR

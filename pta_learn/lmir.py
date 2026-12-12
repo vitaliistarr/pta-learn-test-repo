@@ -1,6 +1,9 @@
 import numpy as np
 import pandas as pd
-from scipy.signal import argrelextrema
+
+# Loads on first use (see _lazy.py); the name behaves like the import it replaces.
+from ._lazy import lazy_import as _lazy_import
+_lazy_import(globals(), "argrelextrema", "scipy.signal", "argrelextrema")
 
 
 def rotate_new(df):

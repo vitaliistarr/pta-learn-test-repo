@@ -1,6 +1,9 @@
 import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib.cm as cm
+
+# Loads on first use (see _lazy.py); the names behave like the imports they replace.
+from ._lazy import lazy_import as _lazy_import
+_lazy_import(globals(), "plt", "matplotlib.pyplot")
+_lazy_import(globals(), "cm", "matplotlib.cm")
 import os
 
 

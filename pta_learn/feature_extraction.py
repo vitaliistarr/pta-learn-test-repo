@@ -1,14 +1,17 @@
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-
-from scipy.signal import savgol_filter
-from scipy.interpolate import interp1d
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.linear_model import TheilSenRegressor, LinearRegression
-from skopt import gp_minimize
-from skopt.space import Real as Real_value
 from numba import jit
+
+# Heavy libraries load on first use (see _lazy.py); the names behave like the imports they replace.
+from ._lazy import lazy_import as _lazy_import, track_figure as _track_figure
+_lazy_import(globals(), "plt", "matplotlib.pyplot")
+_lazy_import(globals(), "savgol_filter", "scipy.signal", "savgol_filter")
+_lazy_import(globals(), "interp1d", "scipy.interpolate", "interp1d")
+_lazy_import(globals(), "MinMaxScaler", "sklearn.preprocessing", "MinMaxScaler")
+_lazy_import(globals(), "TheilSenRegressor", "sklearn.linear_model", "TheilSenRegressor")
+_lazy_import(globals(), "LinearRegression", "sklearn.linear_model", "LinearRegression")
+_lazy_import(globals(), "gp_minimize", "skopt", "gp_minimize")
+_lazy_import(globals(), "Real_value", "skopt.space", "Real")
 
 from .utils import get_window_frame_logic, slope_line
 
@@ -1296,7 +1299,7 @@ class PTAClassifier(Logtime_window):
             plt.xlabel('Log Time')
             plt.ylabel('Log Pressure and Log Derivative' if industry_chart else 'Log Derivative')
             plt.grid(); plt.legend()
-            return self.fig
+            return _track_figure(self.fig)
         else:
             raise AttributeError('Output data is not compiled. Call predict() or predict_optimize() first.')
 

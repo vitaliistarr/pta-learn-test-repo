@@ -1,7 +1,10 @@
 import numpy as np
 import pandas as pd
 from datetime import timedelta
-from scipy.stats import wilcoxon
+
+# Loads on first use (see _lazy.py); the name behaves like the import it replaces.
+from ._lazy import lazy_import as _lazy_import
+_lazy_import(globals(), "wilcoxon", "scipy.stats", "wilcoxon")
 
 
 def extract_pressure_features(start_ts, end_ts, pressure, window=12):
