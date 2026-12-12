@@ -342,5 +342,5 @@ def write(out, run_info, timing, totals, equality, scores, edge_rows, fuzz_summa
                  f"<footer>Python {_esc(env['python'])}, numpy {_esc(env['numpy'])}, pandas {_esc(env['pandas'])}, "
                  f"scipy {_esc(env['scipy'])}, {_esc(env['platform'])}, {env['cpu_count']} CPUs<br>"
                  f"Command: <code>{_esc(run_info['command'])}</code></footer></section></main></body></html>")
-    (out / "report.html").write_text("".join(parts), encoding="utf-8")
-    return out / "report.html"
+    (out / "quality_scores_validation_report.html").write_text("".join(parts), encoding="utf-8")
+    return out / "quality_scores_validation_report.html"

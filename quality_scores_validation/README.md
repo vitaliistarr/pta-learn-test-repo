@@ -2,7 +2,7 @@
 
 This folder checks the faster `transient_quality_scores.compute_scores` in this repository against the public
 pta-learn release (latest on PyPI): same scores, how much faster, on app datasets, the repository's own data,
-synthetic well histories, stress variants and edge cases. It writes an interactive `report.html`.
+synthetic well histories, stress variants and edge cases. It writes an interactive `quality_scores_validation_report.html`.
 
 | File | What it does |
 |---|---|
@@ -26,7 +26,7 @@ python quality_scores_validation/run_validation.py path/to/e2_boundary_case
 python quality_scores_validation/run_validation.py path/to/datasets --out my_results
 
 # only your datasets, quickly: no synthetic histories, no stress, fewer random inputs
-python quality_scores_validation/run_validation.py path/to/datasets --profiles none --stress none --fuzz 300
+python quality_scores_validation/run_validation.py path/to/datasets --models none --stress none --fuzz 300
 
 # quick check of everything (a few minutes)
 python quality_scores_validation/run_validation.py --quick
@@ -35,7 +35,7 @@ python quality_scores_validation/run_validation.py --quick
 python quality_scores_validation/run_validation.py path/to/datasets --pressure-resample none --rate-resample 1h
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `quality_scores_validation/results/<timestamp>/`.
+Open `<out>/quality_scores_validation_report.html` in a browser; the default `<out>` is `quality_scores_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise.
 
 ### Dataset layout
@@ -87,7 +87,7 @@ Both are imported side by side in one process under their own names (`_pta_learn
    Inputs:
    - `data/ti_p.csv` and `data/ti_r.csv` with the transients public `ti_workflow` finds in them;
    - datasets given on the command line;
-   - **synthetic histories** (`--synthetic-cases`, `--profiles`), 30 to 730 days of 1-minute pressure and rate
+   - **synthetic histories** (`--synthetic-cases`, `--models`), 30 to 730 days of 1-minute pressure and rate
      with injection periods and shut-ins: `baseline`, `noisy`, `quantized` (rates in steps of 50, pressure to 0.1 bar),
      `constant_rate` (flat rates, so many tied Wilcoxon samples), `short_periods`, `long_periods`, `gaps`
      (missing stretches) and `drift`;
@@ -108,14 +108,15 @@ Both are imported side by side in one process under their own names (`_pta_learn
 
    Each must give identical results or raise the same exception type in both implementations.
 3. **Timing.** `compute_scores` time per case for public and repo after a warm-up call in the same process
-   (`--repeats` alternating runs, medians).
+   (`--repeats` alternating runs, medians; a case stops repeating once public pta-learn has used
+   `--max-repeat-seconds`, default 5 s). `--plot-datasets` sets how many cases the report draws.
 
 ## Output
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, what changed, KPIs, speed-up charts, sortable per-case table, pressure with transients and the three scores (public vs repo) for a few cases, result checks, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `quality_scores_validation_report.html` | Verdict, what changed, KPIs, speed-up charts, sortable per-case table, pressure with transients and the three scores (public vs repo) for a few cases, result checks, edge cases, inputs |
+| `quality_scores_validation_summary.md` | The same results as text |
 | `timing.csv`, `timing_totals.csv` | Per case and per scenario: transients, points, public / repo time, speed-up, time saved, ms per transient |
 | `equality.csv` | Every comparison (case, call, check) and its outcome |
 | `scores.csv` | Per case: mean of each public score, NaN scores, whether the repo's scores are identical |

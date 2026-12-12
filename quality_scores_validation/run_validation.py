@@ -15,7 +15,7 @@ for both. Inputs:
   duplicated timestamps, a tz-aware index and irregular sampling;
 * edge cases and random inputs on the public functions of transient_quality_scores (edge_cases.py).
 
-Writes report.html, summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
+Writes quality_scores_validation_report.html, quality_scores_validation_summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
 passes, 1 otherwise.
 """
 from __future__ import annotations
@@ -327,7 +327,7 @@ def dataset_case(aw, args):
 
 def synthetic_cases(args):
     out = []
-    for name, prof, desc, days, p, r, ti in synthetic.synthetic_cases(args.synthetic_cases, args.seed, args.profiles):
+    for name, prof, desc, days, p, r, ti in synthetic.synthetic_cases(args.synthetic_cases, args.seed, args.models):
         out.append(case(name, "synthetic", prof, synthetic.resample(p, args.pressure_resample),
                         synthetic.resample(r, args.rate_resample), ti, desc, "synthetic.make_history",
                         _resample_label(args), p, r))
@@ -399,6 +399,8 @@ def run_case(c, ref, cand, args, timing_rows, equality_rows, score_rows):
     times = {"ref": [], "cand": []}
     first = {}
     for k in range(args.repeats):
+        if k and sum(times["ref"]) > args.max_repeat_seconds:
+            break                                   # slow public call: timed fewer times
         order = [("ref", ref), ("cand", cand)]
         if k % 2:
             order.reverse()
@@ -531,7 +533,7 @@ def write_summary(out, run_info, timing, totals, equality, edge_rows, fuzz_summa
     bad_edges = [r for r in edge_rows if not r["status"].startswith("identical")]
     lines.append("\n## Edge cases that differ\n")
     lines.append(_md_table(pd.DataFrame(bad_edges)))
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "quality_scores_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------
@@ -563,9 +565,11 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--repeats", type=int, default=3,
                    help="timed runs per case and implementation (alternating order); results come from the first")
+    p.add_argument("--max-repeat-seconds", type=float, default=5.0,
+                   help="stop repeating a case's timing once public pta-learn has used this many seconds")
     p.add_argument("--synthetic-cases", type=int, default=16, help="synthetic histories (cycling through profiles)")
-    p.add_argument("--profiles", default="all",
-                   help=f"synthetic profiles: all, none, or a list of {','.join(synthetic.PROFILES)}")
+    p.add_argument("--models", "--profiles", dest="models", default="all",
+                   help=f"synthetic histories: all, none, or a list of {','.join(synthetic.PROFILES)}")
     p.add_argument("--stress", default=",".join(synthetic.STRESS),
                    help=f"stress scenarios (none to skip): {','.join(synthetic.STRESS)}")
     p.add_argument("--no-repo-data", action="store_true", help="skip data/ti_p.csv + ti_r.csv")
@@ -573,7 +577,7 @@ def parse_args(argv=None):
                    help="compare only compute_scores(merge=True), not merge=False and compute_features")
     p.add_argument("--fuzz", type=int, default=2000, help="random edge-case inputs (0 to skip)")
     p.add_argument("--no-edge-cases", action="store_true", help="skip named edge cases and random inputs")
-    p.add_argument("--plot-cases", type=int, default=4, help="cases drawn in the report's score plots")
+    p.add_argument("--plot-datasets", type=int, default=4, help="cases drawn in the report's score plots")
     p.add_argument("--write-inputs", action="store_true",
                    help="write the synthetic histories as app datasets to <out>/inputs (large)")
     p.add_argument("--quick", action="store_true",
@@ -582,12 +586,12 @@ def parse_args(argv=None):
     if args.quick:
         args.synthetic_cases, args.repeats, args.fuzz = min(args.synthetic_cases, 8), 1, min(args.fuzz, 300)
         args.stress = "raw,unsorted,many" if args.stress == ",".join(synthetic.STRESS) else args.stress
-    args.profiles = list(synthetic.PROFILES) if args.profiles == "all" else \
-        [] if args.profiles == "none" else _csv_list(args.profiles)
-    unknown = set(args.profiles) - set(synthetic.PROFILES)
+    args.models = list(synthetic.PROFILES) if args.models == "all" else \
+        [] if args.models == "none" else _csv_list(args.models)
+    unknown = set(args.models) - set(synthetic.PROFILES)
     if unknown:
-        p.error(f"unknown profiles {sorted(unknown)}")
-    if not args.profiles:
+        p.error(f"unknown models {sorted(unknown)}")
+    if not args.models:
         args.synthetic_cases = 0
     args.stress = [] if args.stress == "none" else _csv_list(args.stress)
     if set(args.stress) - set(synthetic.STRESS):
@@ -644,7 +648,7 @@ def main(argv=None):
             print(f"        ! public compute_scores raised {type(err).__name__}: {str(err)[:120]} "
                   "(check the series and TI table, e.g. time zones; no timing for this case)")
         stored_rows += compare_with_stored(c, first)
-        if len(plots) < args.plot_cases and c["kind"] != "stress":
+        if len(plots) < args.plot_datasets and c["kind"] != "stress":
             pl = plot_payload(c, first)
             if pl is not None:
                 plots.append(pl)
