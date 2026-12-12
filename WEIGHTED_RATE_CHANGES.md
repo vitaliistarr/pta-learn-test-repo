@@ -7,8 +7,9 @@ against public pta-learn are in `weighted_rate_validation/`.
 ## Improvements vs public pta-learn 1.1.0 (short note)
 
 - **Faster, same results.** On a year of 1-minute rate samples with 400 intervals (the audit's slow case) the
-  weighted rates take 22 ms instead of 1.17 s (about 53× faster). Over the validation run's 9 datasets as they
-  are, 1.65 s → 0.05 s (33×); with intervals split to 1 h and rates densified to 1 min, 37.1 s → 0.54 s (68×).
+  weighted rates take about 21 ms instead of 1 to 1.2 s (47 to 53× faster across runs). Over the validation
+  run's 9 datasets as they are, 1.53 s → 0.05 s (30×); with intervals split to 1 h and rates densified to 1 min,
+  42.0 s → 0.58 s (73×).
   The gain grows with samples × intervals. With few intervals and millions of samples it is 3 to 7×, because
   the unchanged shut-in threshold (a quantile over all rates) is then most of the time.
 - **Identical output.** Every weighted rate is bit-identical to public 1.1.0, with the same table, dtypes,
