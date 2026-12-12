@@ -18,7 +18,7 @@ used for the charts. Run from the repository root:
 
 ```bash
 # default run: repository data, 16 synthetic histories, 7 stress scenarios, 271 edge cases and
-# 2000 random inputs (about 25 minutes, most of it public pta-learn on rounded rates)
+# 2000 random inputs (about 15 minutes on 4 CPUs, most of it public pta-learn on rounded rates)
 python quality_scores_validation/run_validation.py
 
 # one dataset, or every dataset under a folder (searched recursively for _aw/state.json)
