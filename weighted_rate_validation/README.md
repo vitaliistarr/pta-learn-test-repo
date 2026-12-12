@@ -107,7 +107,7 @@ its own with numpy and pandas, which is all the weighted rate needs.
 
    They are written to `<out>/inputs/<name>/_aw` as app datasets.
 4. **Full `ti_workflow`** (needs scipy and kneebow; `--no-pipeline` to skip): run with both implementations on
-   the repository data and on every dataset with a BHP series (`--ti-interval`, default 5 as in the tests); all
+   the repository data, the synthetic datasets and every dataset with a BHP series (`--ti-interval`, default 5 as in the tests); all
    seven outputs must be identical.
 5. **Edge cases**: empty and one-sample series, breakpoints on, between, before and after samples, empty and
    zero-length intervals, NaT, unsorted and duplicate timestamps, time units from seconds to nanoseconds, time

@@ -4,12 +4,16 @@
 weighted_rate_validation/ runs the full comparison against the PyPI release; these tests keep the guarantee
 in the regular test suite.
 """
+import importlib
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from pta_learn import ti_workflow as tw
 from pta_learn.ti_workflow import calculate_weighted_averaged_rate
+
+# the module (pta_learn.ti_workflow as an attribute is the ti_workflow function)
+tw = importlib.import_module("pta_learn.ti_workflow")
 
 
 def original_weighted_rate(rate_data, breakpoints, shutin_threshold=None, zero_q_frac=0.1):

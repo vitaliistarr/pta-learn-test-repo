@@ -828,7 +828,7 @@ def main(argv=None):
     for aw, kind in inputs:
         ds = Dataset(aw, args.rate_source, kind)
         datasets_info.append(process_dataset(ds, ref, cand, args, timing_rows, equality_rows, plots))
-        if not args.no_pipeline and kind != "synthetic" and ds.df_bhp is not None:
+        if not args.no_pipeline and ds.df_bhp is not None:
             pipeline_ran |= pipeline_check(ds.name, ds.df_bhp, ds.df_rate, ref, cand, args, equality_rows, timing_rows)
 
     edge_rows, fuzz_summary, fuzz_failures = [], {}, []
