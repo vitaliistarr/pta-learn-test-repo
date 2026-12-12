@@ -7,7 +7,7 @@ against public pta-learn are in `weighted_rate_validation/`.
 ## Improvements vs public pta-learn 1.1.0 (short note)
 
 - **Faster, same results.** On a year of 1-minute rate samples with 400 intervals (the audit's slow case) the
-  weighted rates take about 21 ms instead of 1 to 1.2 s (47 to 53× faster across runs). Over the validation
+  weighted rates take about 20 ms instead of 0.84 to 1.2 s (44 to 53× faster across runs). Over the validation
   run's 9 datasets as they are, 1.53 s → 0.05 s (30×); with intervals split to 1 h and rates densified to 1 min,
   42.0 s → 0.58 s (73×).
   The gain grows with samples × intervals. With a dozen intervals and millions of samples it is 3 to 7×,
@@ -15,6 +15,11 @@ against public pta-learn are in `weighted_rate_validation/`.
   time.
 - **Identical output.** Every weighted rate is bit-identical to public 1.1.0, with the same table, dtypes,
   timestamps and cell types, also with the shut-in threshold off and with object-column breakpoints.
+- **Whole `ti_workflow`: about 1.1× faster** on the repository and synthetic data, because the workflow puts
+  only a few breakpoints on these series; the weighted rate gains most when there are many intervals.
+- **Checked on both pandas versions.** numpy 2.1.3 / pandas 2.2.3 / scipy 1.15.0 (the versions pyproject pins:
+  192/192 checks including the full `ti_workflow`, all 80 repository tests pass) and numpy 2.5 / pandas 3.0
+  (129/129 checks).
 - **Nothing degraded.** Inputs the app does not produce (unsorted or missing rate timestamps, time zones, text
   or object timestamps, nullable rates, duplicate columns, dates outside the nanosecond range) run the original
   code, so they give the same values and raise the same errors as before.
