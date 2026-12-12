@@ -10,8 +10,9 @@ against public pta-learn are in `weighted_rate_validation/`.
   weighted rates take about 21 ms instead of 1 to 1.2 s (47 to 53× faster across runs). Over the validation
   run's 9 datasets as they are, 1.53 s → 0.05 s (30×); with intervals split to 1 h and rates densified to 1 min,
   42.0 s → 0.58 s (73×).
-  The gain grows with samples × intervals. With few intervals and millions of samples it is 3 to 7×, because
-  the unchanged shut-in threshold (a quantile over all rates) is then most of the time.
+  The gain grows with samples × intervals. With a dozen intervals and millions of samples it is 3 to 7×,
+  because the work done once per sample (the unchanged shut-in threshold and the weights) is then most of the
+  time.
 - **Identical output.** Every weighted rate is bit-identical to public 1.1.0, with the same table, dtypes,
   timestamps and cell types, also with the shut-in threshold off and with object-column breakpoints.
 - **Nothing degraded.** Inputs the app does not produce (unsorted or missing rate timestamps, time zones, text
