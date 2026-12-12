@@ -20,7 +20,7 @@ Inputs: the reference transients in data/*_loglog_transient*.csv, optional folde
 for one or more seeds, stress variants and deep-search re-runs (synthetic.py), and edge cases plus random
 objective surfaces on the new search code (edge_cases.py).
 
-Writes report.html, summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
+Writes hyperparam_search_validation_report.html, hyperparam_search_validation_summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
 passes, 1 otherwise.
 """
 from __future__ import annotations
@@ -465,6 +465,8 @@ def run_group(g, ref, cand, args, timing_rows, equality_rows, transient_rows):
             outcome, dt = detect(impl, frames, deep, fast, args.stable_pattern_max)
             times[key].append(dt)
             first.setdefault(key, outcome)
+        if np.nansum(times["ref"]) > args.max_repeat_seconds:
+            break
     checks = ("output", "distance", "params", "stable pattern")
     base = {"group": g["name"], "kind": g["kind"], "scenario": g["scenario"], "transients": len(frames)}
     for row in compare_runs(first["ref"], first["cand"], checks):
@@ -622,7 +624,7 @@ def write_summary(out, run_info, timing, totals, equality, transients, agree, ed
     bad_edges = [r for r in edge_rows if not r["status"].startswith("ok")]
     lines.append("\n## Edge cases not as required\n")
     lines.append(_md_table(pd.DataFrame(bad_edges)))
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "hyperparam_search_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------
@@ -645,6 +647,8 @@ def parse_args(argv=None):
     p.add_argument("--seeds", default="0", help="seeds for the synthetic groups, e.g. 0,1,2 (each adds a full set)")
     p.add_argument("--repeats", type=int, default=1,
                    help="timed runs per group and implementation (alternating order); results come from the first")
+    p.add_argument("--max-repeat-seconds", type=float, default=10.0,
+                   help="stop repeating a group's timing once public pta-learn has used this many seconds")
     p.add_argument("--synthetic-groups", type=int, default=16, help="slope-profile groups per seed (half stable, half changing)")
     p.add_argument("--per-group", type=int, default=4, help="transients per synthetic group")
     p.add_argument("--models", default="all",
@@ -658,7 +662,8 @@ def parse_args(argv=None):
                    help="run get_stable_pattern on groups up to this many transients (its search is 2^N)")
     p.add_argument("--fuzz", type=int, default=200, help="random objective surfaces for the new search code (0 to skip)")
     p.add_argument("--no-edge-cases", action="store_true", help="skip named edge cases and random surfaces")
-    p.add_argument("--plot-groups", type=int, default=12, help="most groups drawn in the report's detection plots")
+    p.add_argument("--plot-datasets", "--plot-groups", dest="plot_groups", type=int, default=12,
+                   help="most groups drawn in the report's detection plots")
     p.add_argument("--quick", action="store_true",
                    help="small run: 4 slope groups of 3, two models, two stress scenarios, 2 deep groups, 40 random surfaces")
     args = p.parse_args(argv)

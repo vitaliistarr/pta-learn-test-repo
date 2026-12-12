@@ -3,7 +3,7 @@
 This folder checks the faster parameter search in `PTAClassifier.bayesian_optimization` (opt-in:
 `detect_features(fast_search=True)`, `predict_optimize(fast_search=True)`) against the public pta-learn
 release (latest on PyPI): how much faster it is, and for every transient whether the detections stay the same
-and, where they do not, by how much. It writes an interactive `report.html`.
+and, where they do not, by how much. It writes an interactive `hyperparam_search_validation_report.html`.
 
 It has the same layout, command-line flags and input formats as `detect_features_validation/` and
 `bourdet_validation/`.
@@ -51,9 +51,12 @@ python hyperparam_search_validation/run_validation.py path/to/groups path/to/dat
 
 # stress: three seeds of synthetic groups (each a full set), two timed runs per group
 python hyperparam_search_validation/run_validation.py --seeds 0,1,2 --repeats 2
+
+# fewer detection plots in the report
+python hyperparam_search_validation/run_validation.py --plot-datasets 4
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `hyperparam_search_validation/results/<timestamp>/`.
+Open `<out>/hyperparam_search_validation_report.html` in a browser; the default `<out>` is `hyperparam_search_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise. On a machine with several cores, set
 `OMP_NUM_THREADS=1` if you run other heavy work at the same time; the Gaussian-process steps are sensitive to
 thread contention and timings get noisy.
@@ -97,14 +100,14 @@ thread contention and timings get noisy.
    duplicate times, noise, 5000 points) through `predict_optimize` and `detect_features`; `--fuzz` random
    surfaces (default 200), counting where one search found a lower value the other missed.
 4. **Timing.** `detect_features` time per group for public, repo default and repo `fast_search`
-   (`--repeats` alternating runs, medians), and the parameter search alone (`predict_optimize`) per transient.
+   (`--repeats` alternating runs, medians; a group stops repeating once public has used `--max-repeat-seconds`, default 10), and the parameter search alone (`predict_optimize`) per transient.
 
 ## Output
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, what changed, KPIs, how often fast_search keeps the result (by input set and per transient), detected regimes public vs fast_search for differing transients, speed charts, default-vs-public checks, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `hyperparam_search_validation_report.html` | Verdict, what changed, KPIs, speed charts, how often fast_search keeps the result (by input set and per transient), detected regimes public vs fast_search for differing transients, result checks (repo default vs public), edge cases, inputs |
+| `hyperparam_search_validation_summary.md` | The same results as text |
 | `timing.csv`, `timing_totals.csv` | Per group and per scenario: transients, public / repo / fast_search time, search time, speed-ups |
 | `transients.csv` | Per transient: search path (gp, flat, explored), result category, labels differ %, boundary shift, filter and window change, objectives, regimes |
 | `equality.csv` | Every repo-default vs public comparison and its outcome |

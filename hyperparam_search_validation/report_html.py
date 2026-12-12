@@ -301,6 +301,32 @@ def write(out, run_info, groups, timing, totals, equality, transients, agree, ed
     parts.append("<section><h2>What changed vs public pta-learn</h2><ul class='changes'>"
                  + "".join(f"<li>{i}</li>" for i in items) + "</ul></section>")
 
+    if not timing.empty:
+        parts.append("<section><h2>Speed</h2><p class='sub'>Times are <code>detect_features</code> per group after a "
+                     f"warm-up call in the same process (medians of {run_info['args']['repeats']} run(s)); search time is "
+                     "the time inside <code>predict_optimize</code>, summed over the group's transients.</p>")
+        if go is not None:
+            parts.append(f"<div class='grid2'><div>{_fig_html(_speed_figure(timing))}</div>"
+                         f"<div>{_fig_html(_totals_figure(totals))}</div></div>")
+            if "search path" in transients:
+                parts.append(_fig_html(_path_figure(transients)))
+        tt = totals.rename(columns={"ref_s": "public (s)", "cand_s": "repo default (s)", "fast_s": "fast_search (s)",
+                                    "ref_search_s": "public search (s)", "fast_search_s": "fast search (s)",
+                                    "speedup_fast": "speed-up", "speedup_search": "search speed-up", "saved_s": "saved (s)"})
+        parts.append("<h3>Totals</h3>" + _table(tt, "totals", numeric=[c for c in tt.columns if c not in ("kind", "scenario")],
+                                                formats={"speed-up": "x{:.2f}", "search speed-up": "x{:.2f}"},
+                                                cell_class=_speed_class))
+        per = timing.rename(columns={"ref_s": "public (s)", "cand_s": "repo default (s)", "fast_s": "fast_search (s)",
+                                     "ref_search_s": "public search (s)", "fast_search_s": "fast search (s)",
+                                     "speedup_default": "speed-up default", "speedup_fast": "speed-up",
+                                     "speedup_search": "search speed-up", "saved_s": "saved (s)"})
+        parts.append("<h3>Per group</h3><p class='sub'>Click a header to sort; type to filter.</p>" + _table(
+            per, "pergroup", numeric=[c for c in per.columns if c not in ("group", "kind", "scenario",
+                                                                          "stable pattern same with fast_search")],
+            formats={"speed-up": "x{:.2f}", "search speed-up": "x{:.2f}", "speed-up default": "x{:.2f}"},
+            cell_class=_speed_class, filter_box=True))
+        parts.append("</section>")
+
     if len(transients) and agree:
         parts.append("<section><h2>Does fast_search keep the results?</h2><p class='sub'>Every transient's "
                      "<code>fast_search=True</code> result against public pta-learn. <b>identical</b>: output, distances "
@@ -341,33 +367,7 @@ def write(out, run_info, groups, timing, totals, equality, transients, agree, ed
             parts.append(_fig_html(_detection_figure(pl)))
         parts.append("</section>")
 
-    if not timing.empty:
-        parts.append("<section><h2>Speed</h2><p class='sub'>Times are <code>detect_features</code> per group after a "
-                     f"warm-up call in the same process (medians of {run_info['args']['repeats']} run(s)); search time is "
-                     "the time inside <code>predict_optimize</code>, summed over the group's transients.</p>")
-        if go is not None:
-            parts.append(f"<div class='grid2'><div>{_fig_html(_speed_figure(timing))}</div>"
-                         f"<div>{_fig_html(_totals_figure(totals))}</div></div>")
-            if "search path" in transients:
-                parts.append(_fig_html(_path_figure(transients)))
-        tt = totals.rename(columns={"ref_s": "public (s)", "cand_s": "repo default (s)", "fast_s": "fast_search (s)",
-                                    "ref_search_s": "public search (s)", "fast_search_s": "fast search (s)",
-                                    "speedup_fast": "speed-up", "speedup_search": "search speed-up", "saved_s": "saved (s)"})
-        parts.append("<h3>Totals</h3>" + _table(tt, "totals", numeric=[c for c in tt.columns if c not in ("kind", "scenario")],
-                                                formats={"speed-up": "x{:.2f}", "search speed-up": "x{:.2f}"},
-                                                cell_class=_speed_class))
-        per = timing.rename(columns={"ref_s": "public (s)", "cand_s": "repo default (s)", "fast_s": "fast_search (s)",
-                                     "ref_search_s": "public search (s)", "fast_search_s": "fast search (s)",
-                                     "speedup_default": "speed-up default", "speedup_fast": "speed-up",
-                                     "speedup_search": "search speed-up", "saved_s": "saved (s)"})
-        parts.append("<h3>Per group</h3><p class='sub'>Click a header to sort; type to filter.</p>" + _table(
-            per, "pergroup", numeric=[c for c in per.columns if c not in ("group", "kind", "scenario",
-                                                                          "stable pattern same with fast_search")],
-            formats={"speed-up": "x{:.2f}", "search speed-up": "x{:.2f}", "speed-up default": "x{:.2f}"},
-            cell_class=_speed_class, filter_box=True))
-        parts.append("</section>")
-
-    parts.append("<section><h2>Repo default vs public</h2><p class='sub'>For every group, public pta-learn's "
+    parts.append("<section><h2>Result checks</h2><p class='sub'>For every group, public pta-learn's "
                  "<code>detect_features</code> is compared with the repo's default (no <code>fast_search</code>): each "
                  "output frame and distance frame (values, dtypes, index, columns), each optimized parameter set, and the "
                  "stable-pattern result for groups of up to "
@@ -413,5 +413,5 @@ def write(out, run_info, groups, timing, totals, equality, transients, agree, ed
                  f"numba {_esc(env['numba'])}, scikit-learn {_esc(env['scikit-learn'])}, scikit-optimize "
                  f"{_esc(env['scikit-optimize'])}, {_esc(env['platform'])}, {env['cpu_count']} CPUs<br>"
                  f"Command: <code>{_esc(run_info['command'])}</code></footer></section></main></body></html>")
-    (out / "report.html").write_text("".join(parts), encoding="utf-8")
-    return out / "report.html"
+    (out / "hyperparam_search_validation_report.html").write_text("".join(parts), encoding="utf-8")
+    return out / "hyperparam_search_validation_report.html"
