@@ -3,7 +3,7 @@
 This folder checks the faster `ti_workflow.calculate_weighted_averaged_rate` in this repository against the
 public pta-learn release (latest on PyPI): same weighted rates to the last bit, and how much faster. It runs on
 your app datasets, the repository's reference data, synthetic rate histories, stress variants and edge cases,
-and writes an interactive `report.html`.
+and writes an interactive `weighted_rate_validation_report.html`.
 
 | File | What it does |
 |---|---|
@@ -29,13 +29,13 @@ python weighted_rate_validation/run_validation.py --quick
 python weighted_rate_validation/run_validation.py path/to/datasets --out my_results
 
 # only your data, no built-in inputs
-python weighted_rate_validation/run_validation.py path/to/datasets --synthetic none --no-repo-data
+python weighted_rate_validation/run_validation.py path/to/datasets --models none --no-repo-data
 
 # heavier stress: denser rates and shorter intervals
 python weighted_rate_validation/run_validation.py path/to/datasets --densify 1min,10s,1s --split 1h,10min
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `weighted_rate_validation/results/<timestamp>/`.
+Open `<out>/weighted_rate_validation_report.html` in a browser; the default `<out>` is `weighted_rate_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise.
 
 ### Dataset layout
@@ -89,10 +89,10 @@ its own with numpy and pandas, which is all the weighted rate needs.
 
    A scenario whose samples × intervals exceeds `--max-work` (default 2e9) is skipped with a note, because the
    public version would take minutes on it.
-3. **Built-in inputs** (skip with `--no-repo-data`, `--synthetic none`):
+3. **Built-in inputs** (skip with `--no-repo-data`, `--models none`):
    - the repository's `data/ti_p.csv` and `data/ti_r.csv`, with breakpoints from public `ti_workflow` (or at
      every rate change when `ti_workflow` cannot run);
-   - synthetic rate histories (`--synthetic`, `--synthetic-scale`):
+   - synthetic rate histories (`--models`, `--synthetic-scale`):
 
      | Model | What it stresses |
      |---|---|
@@ -116,14 +116,14 @@ its own with numpy and pandas, which is all the weighted rate needs.
    (default 3000). Each must give identical results or raise the same exception type in both implementations.
 6. **Timing**: `calculate_weighted_averaged_rate` per call for public and repo on every dataset and scenario
    (`--repeats` on the original data, `--stress-repeats` on stress scenarios, alternating, medians). A public
-   call slower than `--slow-seconds` is timed once.
+   call slower than `--max-repeat-seconds` is timed once.
 
 ## Output
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, KPIs, what changed, speed-up charts, totals and per-dataset timing, weighted rates (public vs repo) over the rate samples, result checks, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `weighted_rate_validation_report.html` | Verdict, KPIs, what changed, speed-up charts, totals and per-dataset timing, weighted rates (public vs repo) over the rate samples, result checks, edge cases, inputs |
+| `weighted_rate_validation_summary.md` | The same results as text |
 | `timing.csv`, `timing_totals.csv` | Per dataset and scenario, and per scenario: samples, intervals, public / repo time, speed-up, time saved |
 | `equality.csv` | Every comparison (dataset, scenario, check) and its outcome |
 | `edge_cases.csv` | Every named edge case and any random input that differed |

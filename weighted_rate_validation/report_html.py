@@ -13,6 +13,7 @@ try:
 except ImportError:  # charts are skipped, tables still render
     go = None
 
+REPORT_NAME = "weighted_rate_validation_report.html"
 PUBLIC, REPO, RATE = "#d1495b", "#2b6cb0", "#adb5bd"
 PALETTE = ["#2b6cb0", "#d1495b", "#2f9e44", "#e67700", "#7048e8", "#0c8599", "#c2255c", "#5c940d", "#495057"]
 
@@ -245,7 +246,7 @@ def write(out, run_info, datasets, timing, totals, equality, edge_rows, fuzz_sum
         parts.append("<section><h2>Speed</h2><p class='sub'>Times are <code>calculate_weighted_averaged_rate</code> per "
                      f"call, medians of {run_info['args']['repeats']} runs on the original data and "
                      f"{run_info['args']['stress_repeats']} on stress scenarios (a public call slower than "
-                     f"{run_info['args']['slow_seconds']:g} s is timed once). Densified scenarios add samples "
+                     f"{run_info['args']['max_repeat_seconds']:g} s is timed once). Densified scenarios add samples "
                      "between the original ones; split scenarios cut every interval into short ones.</p>")
         if go is not None and not wr.empty:
             parts.append(f"<div class='grid2'><div>{_fig_html(_speed_figure(timing))}</div>"
@@ -327,5 +328,5 @@ def write(out, run_info, datasets, timing, totals, equality, edge_rows, fuzz_sum
                  f"<footer>Python {_esc(env['python'])}, numpy {_esc(env['numpy'])}, pandas {_esc(env['pandas'])}, "
                  f"plotly {_esc(env['plotly'])}, {_esc(env['platform'])}, {env['cpu_count']} CPUs<br>"
                  f"Command: <code>{_esc(run_info['command'])}</code></footer></section></main></body></html>")
-    (out / "report.html").write_text("".join(parts), encoding="utf-8")
-    return out / "report.html"
+    (out / REPORT_NAME).write_text("".join(parts), encoding="utf-8")
+    return out / REPORT_NAME

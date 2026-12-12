@@ -24,7 +24,7 @@ interval's samples by binary search and keeps the same arithmetic. For every dat
 6. Runs the edge-case suite (named cases and random inputs, edge_cases.py).
 7. Times both implementations on every dataset and scenario.
 
-Results go to ``<out>/report.html`` (charts and tables), ``summary.md``, ``timing.csv``, ``timing_totals.csv``,
+Results go to ``<out>/weighted_rate_validation_report.html`` (charts and tables), ``weighted_rate_validation_summary.md``, ``timing.csv``, ``timing_totals.csv``,
 ``equality.csv``, ``edge_cases.csv`` and ``run_info.json`` (default ``<out>`` is
 ``weighted_rate_validation/results/<timestamp>``). The exit code is 0 when every check passes, 1 otherwise.
 
@@ -543,12 +543,12 @@ def process_dataset(ds, ref, cand, args, timing_rows, equality_rows, plots):
             res, err, _ = _run(lambda: ref.weighted_rate(rate, bps))
             public_original = res if err is None else None
             res_c, err_c, _ = _run(lambda: cand.weighted_rate(rate, bps))
-            if public_original is not None and err_c is None and len(plots) < args.max_plots:
+            if public_original is not None and err_c is None and len(plots) < args.plot_datasets:
                 plots.append({"name": ds.name, "kind": ds.kind, "rate": rate, "ref": public_original, "cand": res_c})
         if not args.no_timing:
             r = scen == "original"
             t_ref, t_cand = bench_pair(lambda: ref.weighted_rate(rate, bps), lambda: cand.weighted_rate(rate, bps),
-                                       args.repeats if r else args.stress_repeats, args.min_time, args.slow_seconds)
+                                       args.repeats if r else args.stress_repeats, args.min_time, args.max_repeat_seconds)
             tr, tc = float(np.median(t_ref)), float(np.median(t_cand))
             timing_rows.append({"dataset": ds.name, "kind": ds.kind, "scenario": scen, "samples": len(rate),
                                 "intervals": max(len(bps) - 1, 0), "path": path, "ref_s": tr, "cand_s": tc,
@@ -639,7 +639,7 @@ def pipeline_check(name, df_bhp, df_rate, ref, cand, args, equality_rows, timing
     if not args.no_timing:
         t_ref, t_cand = bench_pair(lambda: ref.ti_workflow(df_bhp, df_rate, **kwargs),
                                    lambda: cand.ti_workflow(df_bhp, df_rate, **kwargs),
-                                   args.stress_repeats, 0.0, args.slow_seconds)
+                                   args.stress_repeats, 0.0, args.max_repeat_seconds)
         tr, tc = float(np.median(t_ref)), float(np.median(t_cand))
         timing_rows.append({"dataset": name, "kind": "ti_workflow", "scenario": "full ti_workflow",
                             "samples": len(df_rate), "intervals": len(a[5]), "path": "", "ref_s": tr, "cand_s": tc,
@@ -727,7 +727,7 @@ def write_summary(out, run_info, datasets_info, timing, equality, totals, edge_r
         lines.append(f"- Stored w_rate vs public recomputation (informational): {s['matches']}"
                      + (f", max abs diff {s['max_abs_diff']:.3g}" if s["max_abs_diff"] == s["max_abs_diff"] else ""))
         lines += [f"- Note: {n}" for n in d["notes"]] + [""]
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "weighted_rate_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------
@@ -754,7 +754,7 @@ def parse_args(argv=None):
     p.add_argument("--jitter", type=float, default=0.5, help="random jitter of densified samples, fraction of step")
     p.add_argument("--noise", type=float, default=0.001, help="relative noise on densified rate samples")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--synthetic", default="all",
+    p.add_argument("--models", default="all",
                    help="synthetic datasets: 'all', 'none' or a comma list of " + ", ".join(synthetic.MODELS))
     p.add_argument("--synthetic-scale", type=float, default=1.0, help="shrink (<1) or grow synthetic records")
     p.add_argument("--no-repo-data", action="store_true", help="skip the repository's data/ti_*.csv dataset")
@@ -766,23 +766,23 @@ def parse_args(argv=None):
     p.add_argument("--repeats", type=int, default=5, help="timing repeats on the original data")
     p.add_argument("--stress-repeats", type=int, default=3, help="timing repeats on stress scenarios")
     p.add_argument("--min-time", type=float, default=0.05, help="minimum seconds per timing sample")
-    p.add_argument("--slow-seconds", type=float, default=5.0,
+    p.add_argument("--max-repeat-seconds", type=float, default=5.0,
                    help="a public call slower than this is timed once instead of repeated")
     p.add_argument("--no-timing", action="store_true", help="only check equality")
-    p.add_argument("--max-plots", type=int, default=6, help="datasets drawn in the report")
+    p.add_argument("--plot-datasets", type=int, default=6, help="datasets drawn in the report's weighted-rate plots")
     p.add_argument("--quick", action="store_true",
                    help="smaller run: no 10 s densify, synthetic records at 20%%, 300 random inputs")
     args = p.parse_args(argv)
     if args.quick:
         args.densify, args.synthetic_scale = "1min", min(args.synthetic_scale, 0.2)
         args.fuzz, args.repeats, args.stress_repeats = min(args.fuzz, 300), 3, 1
-    if args.synthetic == "all":
-        args.synthetic = list(synthetic.MODELS)
-    elif args.synthetic in ("none", ""):
-        args.synthetic = []
+    if args.models == "all":
+        args.models = list(synthetic.MODELS)
+    elif args.models in ("none", ""):
+        args.models = []
     else:
-        args.synthetic = [m.strip() for m in args.synthetic.split(",") if m.strip()]
-        unknown = set(args.synthetic) - set(synthetic.MODELS)
+        args.models = [m.strip() for m in args.models.split(",") if m.strip()]
+        unknown = set(args.models) - set(synthetic.MODELS)
         if unknown:
             p.error(f"unknown synthetic models {sorted(unknown)}; choose from {list(synthetic.MODELS)}")
     args.densify = [s.strip() for s in args.densify.split(",") if s.strip()]
@@ -818,7 +818,7 @@ def main(argv=None):
     built = out / "inputs"
     if not args.no_repo_data:
         inputs.append((build_repo_dataset(ref, built, args), "repository data"))
-    for k, model in enumerate(args.synthetic):
+    for k, model in enumerate(args.models):
         inputs.append((build_synthetic(ref, model, built, args, k), "synthetic"))
     if args.paths:
         inputs += [(aw, "dataset") for aw in find_datasets(args.paths)]

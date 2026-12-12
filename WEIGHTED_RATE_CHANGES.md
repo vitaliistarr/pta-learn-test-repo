@@ -53,4 +53,4 @@ A copy of the published function is kept in the test file as the reference.
 `python weighted_rate_validation/run_validation.py [DATASETS ...]` compares this branch with public pta-learn
 (PyPI) side by side on app datasets (`_aw/state.json`, same layout as the Bourdet and detect_features suites),
 the repository's reference data, eight synthetic rate histories, densified and split stress scenarios, 66 named
-edge cases and 3000 random inputs, and writes `report.html`. See its README.
+edge cases and 3000 random inputs, and writes `weighted_rate_validation_report.html`. See its README.
