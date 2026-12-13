@@ -56,3 +56,18 @@ Found by the tests, not by git:
    new options (`n_jobs`, `fast_search`, `search`) and helpers counted as differences. It now accepts additions
    that leave every public call working as before, and still fails on anything removed or changed.
 6. detect_features' suite now names its outputs like the others (`detect_features_validation_report.html`).
+
+## Last full run (13 Dec 2026, commit 3f76c9e)
+
+`python run_all_validations.py <stand-in data>`: 4 CPUs, Python 3.13, numpy 2.1.3, pandas 2.2.3, scipy 1.15.0,
+against public pta-learn 1.1.0 from PyPI. No real field data was available; the data folder held three
+generated app datasets. All six suites PASS (76 min).
+
+| suite | results vs public | speed |
+|---|---|---|
+| detect_features | 428/428 identical | 189 s → 100 s (×1.9), 50 s with `n_jobs=-1` (×3.7) |
+| hyper-parameter search | 238/238 default identical; `fast_search` keeps 220 of 231 transients | 237 s → 94 s with `fast_search` (×2.5) |
+| pattern search | 186/186 identical | 55.5 s → 1.2 s (×46); 14 transients without a shared pattern ×440 |
+| weighted average rate | 258/258 identical | ×27 to ×63 by scenario; full `ti_workflow` ×1.1 |
+| quality scores | 108/108 identical | 193 s → 37 s (×5.3) |
+| import and plotting | 327/327 identical, 1 intended difference | import 1.36 s → 0.43 s (×3.1); pyplot keeps 1 figure instead of 400 |
