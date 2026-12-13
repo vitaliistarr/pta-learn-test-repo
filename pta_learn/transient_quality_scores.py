@@ -6,22 +6,36 @@ from datetime import timedelta
 from ._lazy import lazy_import as _lazy_import
 _lazy_import(globals(), "wilcoxon", "scipy.stats", "wilcoxon")
 
-try:
-    # scipy.stats.wilcoxon is _wilcoxon._wilcoxon_nd behind a generic axis/NaN wrapper whose set-up costs
-    # more than the test itself on short series. For 1-D finite float64 samples of equal length the wrapper
-    # passes the arrays through unchanged, so the core gives the same result. Used only on the scipy
-    # minor version this was checked against; any other version calls scipy.stats.wilcoxon.
-    import scipy as _scipy
-    from scipy.stats import _wilcoxon as _scipy_wilcoxon
-    from scipy.stats._stats_py import _rankdata as _scipy_rankdata
-    if _scipy.__version__.split('.')[:2] == ['1', '15']:
-        _WILCOXON_CORE = _scipy_wilcoxon._wilcoxon_nd
-        _WILCOXON_STATISTIC = _scipy_wilcoxon._wilcoxon_statistic
-        _RANKDATA = _scipy_rankdata
-    else:
-        _WILCOXON_CORE = _WILCOXON_STATISTIC = _RANKDATA = None
-except (ImportError, AttributeError):
-    _WILCOXON_CORE = _WILCOXON_STATISTIC = _RANKDATA = None
+_NOT_LOADED = object()
+# scipy.stats.wilcoxon is _wilcoxon._wilcoxon_nd behind a generic axis/NaN wrapper whose set-up costs
+# more than the test itself on short series. For 1-D finite float64 samples of equal length the wrapper
+# passes the arrays through unchanged, so the core gives the same result. Used only on the scipy
+# minor version this was checked against; any other version calls scipy.stats.wilcoxon.
+# The three names are looked up on first use (_load_scipy_core), so `import pta_learn` does not load
+# scipy.stats.
+_WILCOXON_CORE = _WILCOXON_STATISTIC = _RANKDATA = _NOT_LOADED
+
+
+def _load_scipy_core():
+    """Set _WILCOXON_CORE, _WILCOXON_STATISTIC and _RANKDATA (None where the shortcut does not apply).
+    A name that was already set, for example patched by a test, is left as it is."""
+    global _WILCOXON_CORE, _WILCOXON_STATISTIC, _RANKDATA
+    try:
+        import scipy as _scipy
+        from scipy.stats import _wilcoxon as _scipy_wilcoxon
+        from scipy.stats._stats_py import _rankdata as _scipy_rankdata
+        if _scipy.__version__.split('.')[:2] == ['1', '15']:
+            found = (_scipy_wilcoxon._wilcoxon_nd, _scipy_wilcoxon._wilcoxon_statistic, _scipy_rankdata)
+        else:
+            found = (None, None, None)
+    except (ImportError, AttributeError):
+        found = (None, None, None)
+    if _WILCOXON_CORE is _NOT_LOADED:
+        _WILCOXON_CORE = found[0]
+    if _WILCOXON_STATISTIC is _NOT_LOADED:
+        _WILCOXON_STATISTIC = found[1]
+    if _RANKDATA is _NOT_LOADED:
+        _RANKDATA = found[2]
 
 
 def _ns_value(ts, index_tz):
@@ -51,6 +65,8 @@ def _signed_rank_permutation_pvalue(x, y):
         programming over the doubled ranks, and the p-value is formed with the same comparisons
         (including scipy's relative tolerance) and the same arithmetic as ``permutation_test``.
     """
+    if _WILCOXON_STATISTIC is _NOT_LOADED or _RANKDATA is _NOT_LOADED:
+        _load_scipy_core()
     n = x.shape[0]
     d = x - y
     n_zero = np.sum(d == 0)
@@ -89,6 +105,8 @@ def _wilcoxon_pvalue(x, y):
         (``_signed_rank_permutation_pvalue``). Anything else goes through ``scipy.stats.wilcoxon``
         itself, including its exceptions.
     """
+    if _WILCOXON_CORE is _NOT_LOADED:
+        _load_scipy_core()
     if (_WILCOXON_CORE is not None
             and type(x) is np.ndarray and type(y) is np.ndarray
             and x.dtype == np.float64 and y.dtype == np.float64

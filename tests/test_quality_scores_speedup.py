@@ -105,6 +105,7 @@ def test_wilcoxon_pvalue_matches_scipy():
 
 
 def test_permutation_count_used_for_small_tied_samples():
+    tqs._load_scipy_core()
     if tqs._WILCOXON_STATISTIC is None:
         pytest.skip("shortcut only on scipy 1.15")
     x = np.array([5.0, 5.0, 6.0, 6.0, 7.0, 7.0, 8.0, 9.0])
