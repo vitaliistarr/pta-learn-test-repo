@@ -123,7 +123,8 @@ def run_suite(cmd, log_path):
 
 
 def headline(summary_text):
-    """First line of a suite summary and its bullet points before the first table section."""
+    """First line of a suite summary, its first bullet points, and (when those give no time) the first table
+    of its Speed section."""
     lines = summary_text.splitlines()
     title = lines[0].lstrip("# ").strip() if lines else ""
     bullets = []
@@ -134,7 +135,26 @@ def headline(summary_text):
             continue
         if line.startswith("- "):
             bullets.append(line[2:].strip())
-    return title, bullets
+    speed = []
+    if not any("→" in b or "->" in b for b in bullets):
+        section = None
+        for line in lines:
+            if line.startswith("## "):
+                section = line[3:].strip().lower()
+                if speed:
+                    break
+                continue
+            if section and section.startswith(("speed", "totals")):
+                if line.startswith("|"):
+                    speed.append(line)
+                elif speed:
+                    break
+    return title, bullets, speed
+
+
+def md_table_rows(table_lines):
+    rows = [[c.strip() for c in line.strip().strip("|").split("|")] for line in table_lines]
+    return [r for r in rows if not all(set(c) <= set("-: ") for c in r)]
 
 
 def collect(name, out_dir, code, tail, seconds):
@@ -157,9 +177,9 @@ def collect(name, out_dir, code, tail, seconds):
         info["message"] = next((t for t in reversed(tail) if t.strip()), f"exit code {code}")
     if summary.is_file():
         info["summary"] = f"{out_dir.name}/{summary.name}"
-        info["title"], info["bullets"] = headline(summary.read_text(encoding="utf-8"))
+        info["title"], info["bullets"], info["speed_table"] = headline(summary.read_text(encoding="utf-8"))
     else:
-        info["bullets"] = []
+        info["bullets"], info["speed_table"] = [], []
     if report.is_file():
         info["report"] = f"{out_dir.name}/{report.name}"
     info["log"] = f"{out_dir.name}/console.log"
@@ -196,6 +216,8 @@ def write_summary(out, args, results, overall, started, total_s):
             lines.append(r["result_line"])
             lines.append("")
         lines += [f"- {b}" for b in r["bullets"]]
+        if r.get("speed_table"):
+            lines += ["", *r["speed_table"]]
         links = [f"[{k}]({r[k]})" for k in ("report", "summary", "log") if r.get(k)]
         lines += ["", "Files: " + ", ".join(links)]
     (out / "all_validations_summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -230,6 +252,12 @@ def write_report(out, args, results, overall, started, total_s):
             body.append(f"<p><b>{inline(r['result_line'])}</b></p>")
         if r["bullets"]:
             body.append("<ul>" + "".join(f"<li>{inline(b)}</li>" for b in r["bullets"]) + "</ul>")
+        rows_ = md_table_rows(r.get("speed_table") or [])
+        if rows_:
+            head, *rest = rows_
+            body.append("<p>Speed:</p><table><tr>" + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr>"
+                        + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in row) + "</tr>" for row in rest)
+                        + "</table>")
         files = [f'<a href="{html.escape(r[k])}">{label}</a>'
                  for k, label in (("report", "full report"), ("summary", "summary"), ("log", "console log"))
                  if r.get(k)]
