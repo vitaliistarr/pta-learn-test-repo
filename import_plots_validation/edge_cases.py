@@ -311,6 +311,59 @@ def _describe(obj):
     return ("value", repr(obj)[:200])
 
 
+def _signature_extends(a, b):
+    """True when every call that works with public `a` works the same way with repo `b`: the same parameters in
+    the same positions with the same defaults, and any extra parameter of `b` has a default."""
+    try:
+        sa, sb = inspect.signature(a), inspect.signature(b)
+    except (TypeError, ValueError):
+        return False
+    pa, pb = list(sa.parameters.values()), list(sb.parameters.values())
+    names_b = [p.name for p in pb]
+    if [p.name for p in pa] != [n for n in names_b if n in sa.parameters]:
+        return False
+    for i, p in enumerate(pa):
+        q = sb.parameters[p.name]
+        if q.kind != p.kind or not same_value(q.default, p.default)[0]:
+            return False
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and names_b[i] != p.name:
+            return False
+    return all(q.default is not q.empty or q.kind in (q.VAR_POSITIONAL, q.VAR_KEYWORD)
+               for q in pb if q.name not in sa.parameters)
+
+
+def _api_extends(a, b):
+    """Repo object `b` keeps everything public `a` offers (other speed-ups may add parameters or methods and
+    reword docstrings). Returns a short note of what was added, or None when something public changed."""
+    if inspect.isclass(a):
+        if not inspect.isclass(b):
+            return None
+        added = []
+        for n, m in vars(a).items():
+            if n.startswith("__") and n != "__init__":
+                continue
+            if n not in vars(b):
+                return None
+            fa = m.__func__ if isinstance(m, (staticmethod, classmethod)) else m
+            mb = vars(b)[n]
+            fb = mb.__func__ if isinstance(mb, (staticmethod, classmethod)) else mb
+            if type(m) is not type(mb):
+                return None
+            if callable(fa) and not _signature_extends(fa, fb):
+                return None
+            if callable(fa) and str(inspect.signature(fa)) != str(inspect.signature(fb)):
+                added.append(f"{n}()")
+        added += [n for n in vars(b) if n not in vars(a) and not (n.startswith("__") and n != "__init__")]
+        return ", ".join(added) if added else "docstrings"
+    if callable(a):
+        if not callable(b) or not _signature_extends(a, b):
+            return None
+        sa, sb = inspect.signature(a), inspect.signature(b)
+        extra = [n for n in sb.parameters if n not in sa.parameters]
+        return ("parameters " + ", ".join(extra)) if extra else "docstring"
+    return None
+
+
 def api_cases(ref, cand):
     import importlib
     rows = []
@@ -325,9 +378,11 @@ def api_cases(ref, cand):
             continue
         rn = {n for n in vars(rm) if not n.startswith("_")}
         cn = {n for n in vars(cm) if not n.startswith("_")}
-        problems, lazy_n = [], 0
-        if rn != cn:
+        problems, lazy_n, additions = [], 0, []
+        if rn - cn:
             problems.append(f"names only in public: {sorted(rn - cn)[:6]}, only in repo: {sorted(cn - rn)[:6]}")
+        elif cn - rn:      # names added by other speed-ups (new helpers or imports); public names all kept
+            additions.append(f"new names {sorted(cn - rn)[:6]}")
         for n in sorted(rn & cn):
             a, b = getattr(rm, n), getattr(cm, n)
             if cand.lazy and type(b) is cand.lazy.LazyImport:
@@ -344,13 +399,18 @@ def api_cases(ref, cand):
             own_a = getattr(a, "__module__", "") or ""
             if own_a.startswith(ref.alias):
                 if _describe(a) != _describe(b):
-                    problems.append(f"{n}: signature or docstring differs")
+                    note = _api_extends(a, b)
+                    if note is None:
+                        problems.append(f"{n}: signature or docstring differs")
+                    else:
+                        additions.append(f"{n}: {note}")
             elif a is not b and not same_value(a, b)[0]:
                 problems.append(f"{n}: object differs")
-        rows.append({"group": "public API", "case": mod, "n": len(rn & cn),
-                     "status": "identical" if not problems else "DIFFERENT",
-                     "detail": (f"{len(rn & cn)} names; {lazy_n} deferred imports resolve to the same objects"
-                                if not problems else "; ".join(problems)[:400])})
+        status = "DIFFERENT" if problems else "identical, other speed-ups add to it" if additions else "identical"
+        detail = (f"{len(rn & cn)} names; {lazy_n} deferred imports resolve to the same objects"
+                  + (f"; every public call works as before; added: {'; '.join(additions)}" if additions else "")
+                  if not problems else "; ".join(problems))
+        rows.append({"group": "public API", "case": mod, "n": len(rn & cn), "status": status, "detail": detail[:600]})
     return rows
 
 
