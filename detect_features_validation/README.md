@@ -3,7 +3,7 @@
 This folder checks the faster `PatternRecognition.detect_features` in this repository against the public
 pta-learn release (latest on PyPI): same detections, how much faster, on the repository's reference data,
 synthetic transients with many derivative slopes, well-test models, stress variants and edge cases. It writes
-an interactive `report.html`.
+an interactive `detect_features_validation_report.html`.
 
 | File | What it does |
 |---|---|
@@ -33,7 +33,7 @@ python detect_features_validation/run_validation.py path/to/groups path/to/datas
 python detect_features_validation/run_validation.py --synthetic-groups 40 --per-group 6 --repeats 3
 ```
 
-Open `<out>/report.html` in a browser; the default `<out>` is `detect_features_validation/results/<timestamp>/`.
+Open `<out>/detect_features_validation_report.html` in a browser; the default `<out>` is `detect_features_validation/results/<timestamp>/`.
 The exit code is 0 when every check passes and 1 otherwise.
 
 ### Which implementations are compared
@@ -105,8 +105,8 @@ Both are imported side by side in one process under their own names (`_pta_learn
 
 | Path | Contents |
 |---|---|
-| `report.html` | Verdict, what changed, KPIs, speed-up charts, fresh-process timing, sortable per-group table, detected regimes (public vs repo) for a selection of groups, result checks, detections per transient, edge cases, inputs |
-| `summary.md` | The same results as text |
+| `detect_features_validation_report.html` | Verdict, what changed, KPIs, speed-up charts, fresh-process timing, sortable per-group table, detected regimes (public vs repo) for a selection of groups, result checks, detections per transient, edge cases, inputs |
+| `detect_features_validation_summary.md` | The same results as text |
 | `timing.csv`, `timing_totals.csv` | Per group and per scenario: transients, points, public / repo / repo n_jobs time, speed-ups, time saved |
 | `cold_start.csv` | Fresh-process import, first and second call times |
 | `equality.csv` | Every comparison (group, sequential or n_jobs, output / distance / params / stable pattern) and its outcome |

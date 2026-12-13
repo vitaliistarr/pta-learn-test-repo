@@ -13,7 +13,7 @@ parameter set, and the stable-pattern result built on them. It times both, seque
 * stress variants of some groups (noise, dense sampling, wide spans, short late windows, many transients);
 * edge cases and random inputs on the changed PTAClassifier methods (edge_cases.py).
 
-Writes report.html, summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
+Writes detect_features_validation_report.html, detect_features_validation_summary.md, CSV tables and run_info.json; see README.md. Exit code 0 when every check
 passes, 1 otherwise.
 """
 from __future__ import annotations
@@ -518,7 +518,7 @@ def write_summary(out, run_info, timing, totals, equality, cold, edge_rows, fuzz
     bad_edges = [r for r in edge_rows if not r["status"].startswith("identical")]
     lines.append("\n## Edge cases that differ\n")
     lines.append(_md_table(pd.DataFrame(bad_edges)))
-    (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (out / "detect_features_validation_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------------------

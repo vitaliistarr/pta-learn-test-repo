@@ -347,5 +347,5 @@ def write(out, run_info, groups, timing, totals, equality, detections, cold, edg
                  f"numba {_esc(env['numba'])}, scikit-learn {_esc(env['scikit-learn'])}, scikit-optimize "
                  f"{_esc(env['scikit-optimize'])}, {_esc(env['platform'])}, {env['cpu_count']} CPUs<br>"
                  f"Command: <code>{_esc(run_info['command'])}</code></footer></section></main></body></html>")
-    (out / "report.html").write_text("".join(parts), encoding="utf-8")
-    return out / "report.html"
+    (out / "detect_features_validation_report.html").write_text("".join(parts), encoding="utf-8")
+    return out / "detect_features_validation_report.html"
