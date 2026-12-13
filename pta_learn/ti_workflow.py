@@ -354,6 +354,124 @@ def validate_flowing_rate(shutin, w_rate, flowing):
         raise RuntimeError(f"Error processing data in validate_flowing_rate: {str(e)}")
 
 
+def _interval_weighted_average(timestamps, rates, start_time, end_time):
+    """Time-weighted mean of the rate samples of one interval (shared by both selection paths)."""
+    # Calculate the time differences between consecutive timestamps
+    time_diffs = np.diff(timestamps.astype('datetime64[s]').astype(float))
+    first_time_diff = (timestamps[0] - start_time).total_seconds()
+    last_time_diff = (end_time - timestamps[-1]).total_seconds()
+
+    #  implementing weighted-averaging with in-between fill (vhv)
+    #     ^  t1
+    #  q1 |--o--|
+    #     |     | t2
+    #  q2 |     ---o---|
+    #     |            |  t3
+    #  q3 |            |---o-----|
+    #     |            :         |
+    #     |-----:------:---------|----->
+    #     : dt1 :  dt2 :   dt3   :   time 
+    #     :<--->:<---->:<------->:            
+    # start_time               end_time   
+    #  dt1 = (t1 - start_time) + (t2 - t1)/2
+    #  dt2 = (t2 - t1)/2 + (t3 - t2)/2
+    #  dt3 = (end_time - t3) + (t3 - t2)/2   
+    #  weighted_average = (dt1*q1 + dt2*q2 + dt3*q3)/(dt1 + dt2 + dt3)
+
+    # functions based on the above formula
+    half_time_diffs = 0.5*time_diffs
+    dt = np.concatenate(([first_time_diff], half_time_diffs)) + \
+         np.concatenate((half_time_diffs, [last_time_diff]))
+    return np.average(rates, weights=dt)
+
+
+def _unique_column(df, name):
+    """df[name] as a Series when name is exactly one column of df, else None."""
+    if not isinstance(df, pd.DataFrame) or not df.columns.is_unique or name not in df.columns:
+        return None
+    col = df[name]
+    return col if isinstance(col, pd.Series) else None
+
+
+def _boundary_ns(value):
+    """Nanoseconds since the epoch of a tz-naive Timestamp, pd.NaT -> None; anything else raises."""
+    if value is pd.NaT:
+        return None
+    if type(value) is not pd.Timestamp or value.tz is not None:
+        raise TypeError("not a tz-naive Timestamp")
+    return int(value.as_unit('ns').value)
+
+
+def _datetime64_to_ns(values):
+    """int64 nanoseconds of a datetime64 array (any unit); raises OverflowError if out of range."""
+    unit, count = np.datetime_data(values.dtype)
+    factor = int(np.timedelta64(count, unit) // np.timedelta64(1, 'ns'))
+    if factor < 1:
+        raise ValueError("timestamps finer than nanoseconds")
+    ints = values.view('i8')
+    if factor == 1:
+        return ints
+    limit = np.iinfo(np.int64).max // factor
+    if len(ints) and (ints.min() < -limit or ints.max() > limit):
+        raise OverflowError("timestamps out of the nanosecond range")
+    return ints * factor
+
+
+def _fast_interval_slices(rate_data, breakpoints):
+    """
+    Row ranges of rate_data for every breakpoint interval, found by binary search.
+
+    Returns None when the inputs are not the plain case the binary search reproduces exactly
+    (rate timestamps sorted, without NaT, tz-naive datetime64; numeric rates; breakpoint timestamps
+    tz-naive Timestamps or NaT). calculate_weighted_averaged_rate then uses its original
+    per-interval mask, so the result is always the same as before.
+    """
+    ts_col = _unique_column(rate_data, 'Timestamp')
+    rate_col = _unique_column(rate_data, 'Rate')
+    bp_ts = _unique_column(breakpoints, 'Timestamp')
+    bp_time = _unique_column(breakpoints, 'Time')
+    if ts_col is None or rate_col is None or bp_ts is None or bp_time is None:
+        return None
+    # rate timestamps: numpy datetime64 (no time zone), no NaT, non-decreasing
+    if not isinstance(ts_col.dtype, np.dtype) or ts_col.dtype.kind != 'M':
+        return None
+    if not isinstance(rate_col.dtype, np.dtype) or rate_col.dtype.kind not in 'iuf':
+        return None
+    if ts_col.hasnans or not ts_col.is_monotonic_increasing:
+        return None
+    # breakpoints.iloc[i] holds the same objects as the columns when the row is boxed as object,
+    # which is the case for a datetime64 or object 'Timestamp' column next to a non-datetime 'Time'
+    if not isinstance(bp_ts.dtype, np.dtype) or bp_ts.dtype.kind not in 'MO':
+        return None
+    if not isinstance(bp_time.dtype, np.dtype) or bp_time.dtype.kind not in 'iufbO':
+        return None
+    try:
+        ts_ns = _datetime64_to_ns(ts_col.to_numpy())
+        bp_values = list(bp_ts.array)
+        bp_ns = [_boundary_ns(v) for v in bp_values]
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+
+    n = len(bp_values)
+    lo = np.zeros(max(n - 1, 0), dtype=np.intp)
+    hi = np.zeros(max(n - 1, 0), dtype=np.intp)
+    for i in range(n - 1):
+        start_ns, end_ns = bp_ns[i], bp_ns[i + 1]
+        if start_ns is None or end_ns is None:      # comparisons with NaT select nothing
+            continue
+        # rows with start_time <= Timestamp < end_time
+        lo[i] = np.searchsorted(ts_ns, start_ns, side='left')
+        hi[i] = max(lo[i], np.searchsorted(ts_ns, end_ns, side='left'))
+    return {
+        'start_times': bp_values,
+        'times': list(bp_time.array),
+        'timestamps': ts_col.to_numpy(),
+        'rates': rate_col.to_numpy(),
+        'lo': lo,
+        'hi': hi,
+    }
+
+
 def calculate_weighted_averaged_rate(rate_data, breakpoints, shutin_threshold=None, zero_q_frac=0.1):
     """
     Calculate the weighted averaged rate between breakpoints.
@@ -366,6 +484,10 @@ def calculate_weighted_averaged_rate(rate_data, breakpoints, shutin_threshold=No
 
     Returns:
     - A DataFrame with weighted averaged rates between breakpoints.
+
+    The rate samples of each interval (start <= Timestamp < end) are found by binary search when the
+    rate timestamps are sorted; otherwise each interval is masked over the whole series. Both give the
+    same samples in the same order, so the result is identical.
     """
     # Initialize the list to store the weighted averaged rates
     weighted_averaged_rates = []
@@ -374,56 +496,40 @@ def calculate_weighted_averaged_rate(rate_data, breakpoints, shutin_threshold=No
     if not shutin_threshold:
         shutin_threshold = zero_q_frac * rate_data['Rate'].abs().quantile(0.9)
 
+    fast = _fast_interval_slices(rate_data, breakpoints) if len(breakpoints) > 1 else None
+
     # Iterate over the breakpoints to calculate the weighted averaged rate
     for i in range(len(breakpoints) - 1):
 
-        # Get the start and end timestamps
-        start_time = breakpoints.iloc[i]['Timestamp']
-        end_time = breakpoints.iloc[i + 1]['Timestamp']
-
-        # Get the start and end times
-        start = breakpoints.iloc[i]['Time']
-        end = breakpoints.iloc[i + 1]['Time']
-
-        # Selectthe  rate data based on the timestamps
-        mask = (rate_data['Timestamp'] >= start_time) & (rate_data['Timestamp'] < end_time)
-        interval_data = rate_data[mask]
-
-        # Check if the interval_data is not empty
-        if not interval_data.empty:
-
-            timestamps = interval_data['Timestamp'].to_numpy()
-            rates = interval_data['Rate'].to_numpy()
-
-            # Calculate the time differences between consecutive timestamps
-            time_diffs = np.diff(timestamps.astype('datetime64[s]').astype(float))
-            first_time_diff = (timestamps[0] - start_time).total_seconds()
-            last_time_diff = (end_time - timestamps[-1]).total_seconds()
-
-            #  implementing weighted-averaging with in-between fill (vhv)
-            #     ^  t1
-            #  q1 |--o--|
-            #     |     | t2
-            #  q2 |     ---o---|
-            #     |            |  t3
-            #  q3 |            |---o-----|
-            #     |            :         |
-            #     |-----:------:---------|----->
-            #     : dt1 :  dt2 :   dt3   :   time 
-            #     :<--->:<---->:<------->:            
-            # start_time               end_time   
-            #  dt1 = (t1 - start_time) + (t2 - t1)/2
-            #  dt2 = (t2 - t1)/2 + (t3 - t2)/2
-            #  dt3 = (end_time - t3) + (t3 - t2)/2   
-            #  weighted_average = (dt1*q1 + dt2*q2 + dt3*q3)/(dt1 + dt2 + dt3)
-
-            # functions based on the above formula
-            half_time_diffs = 0.5*time_diffs
-            dt = np.concatenate(([first_time_diff], half_time_diffs)) + \
-                 np.concatenate((half_time_diffs, [last_time_diff]))
-            weighted_avg_rate = np.average(rates, weights=dt)
+        if fast is not None:
+            start_time, end_time = fast['start_times'][i], fast['start_times'][i + 1]
+            start, end = fast['times'][i], fast['times'][i + 1]
+            lo, hi = fast['lo'][i], fast['hi'][i]
+            if hi > lo:
+                weighted_avg_rate = _interval_weighted_average(
+                    fast['timestamps'][lo:hi], fast['rates'][lo:hi], start_time, end_time)
+            else:
+                weighted_avg_rate = 0
         else:
-            weighted_avg_rate = 0
+            # Get the start and end timestamps
+            start_time = breakpoints.iloc[i]['Timestamp']
+            end_time = breakpoints.iloc[i + 1]['Timestamp']
+
+            # Get the start and end times
+            start = breakpoints.iloc[i]['Time']
+            end = breakpoints.iloc[i + 1]['Time']
+
+            # Selectthe  rate data based on the timestamps
+            mask = (rate_data['Timestamp'] >= start_time) & (rate_data['Timestamp'] < end_time)
+            interval_data = rate_data[mask]
+
+            # Check if the interval_data is not empty
+            if not interval_data.empty:
+                timestamps = interval_data['Timestamp'].to_numpy()
+                rates = interval_data['Rate'].to_numpy()
+                weighted_avg_rate = _interval_weighted_average(timestamps, rates, start_time, end_time)
+            else:
+                weighted_avg_rate = 0
 
         # Check if the weighted average rate is below the shut-in threshold
         if abs(weighted_avg_rate) < shutin_threshold:
