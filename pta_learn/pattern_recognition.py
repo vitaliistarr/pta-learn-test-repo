@@ -1,15 +1,19 @@
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import plotly.graph_objs as go
-import plotly.express as px
-
-from scipy.interpolate import interp1d
 from itertools import combinations
 from math import comb
 import time as time_lib
-from sklearn.linear_model import LinearRegression
-from joblib import Parallel, delayed, effective_n_jobs
+
+# Heavy libraries load on first use (see _lazy.py); the names behave like the imports they replace.
+from ._lazy import lazy_import as _lazy_import, track_figure as _track_figure
+_lazy_import(globals(), "plt", "matplotlib.pyplot")
+_lazy_import(globals(), "go", "plotly.graph_objs")
+_lazy_import(globals(), "px", "plotly.express")
+_lazy_import(globals(), "interp1d", "scipy.interpolate", "interp1d")
+_lazy_import(globals(), "LinearRegression", "sklearn.linear_model", "LinearRegression")
+_lazy_import(globals(), "Parallel", "joblib", "Parallel")
+_lazy_import(globals(), "delayed", "joblib", "delayed")
+_lazy_import(globals(), "effective_n_jobs", "joblib", "effective_n_jobs")
 
 from .feature_extraction import Logtime_window, PTAClassifier
 
@@ -496,7 +500,7 @@ class PatternRecognition():
         plt.xlabel('Log Time'), plt.ylabel('Log Derivative')
         plt.grid(); plt.legend()
 
-        return self.pattern_recognition_plot
+        return _track_figure(self.pattern_recognition_plot)
 
     def get_correlation_plot(self):
 
