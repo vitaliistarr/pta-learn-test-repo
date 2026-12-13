@@ -15,6 +15,8 @@ _lazy_import(globals(), "Real_value", "skopt.space", "Real")
 
 from .utils import (get_window_frame_logic, slope_line, distance_calculation_kernel,
                     accumulate_windows_kernel, theil_sen_rolling_slopes)
+# hyperparam_search imports scikit-optimize at module level, so it loads on first use like the rest.
+_lazy_import(globals(), "fast_minimize", __package__ + ".hyperparam_search", "fast_minimize")
 
 class Logtime_window:
     """
@@ -1046,7 +1048,7 @@ class PTAClassifier(Logtime_window):
         return true_fil
 
     def bayesian_optimization(self, adjust_filter=True, max_window_length=1, min_filter_value=-0.5,
-                              max_filter_value=0.5, deep_search=False):
+                              max_filter_value=0.5, deep_search=False, fast_search=False):
         """
         Optimize window length and filter value parameters.
 
@@ -1066,6 +1068,12 @@ class PTAClassifier(Logtime_window):
             Higher boundary for filter value parameter. Sets a reasonable optimization range.
         deep_search: boolean
             If True performs a deeper search for optimal filter value and window length.
+        fast_search: boolean
+            If True, use the faster search in pta_learn.hyperparam_search: when the random starting points all
+            give the same objective value (all fragmented, flat 0.1 penalty) the Gaussian-process steps, which
+            cannot learn from a flat surface, are replaced by cheap space-filling points; otherwise the search is
+            gp_minimize's, minus its final unused model fit. Results can differ from the default search only on
+            a flat start. Default False (unchanged search).
 
         Returns
         --------
@@ -1100,14 +1108,18 @@ class PTAClassifier(Logtime_window):
         else:
             n_calls=20
             n_initial_points=15
-        res = gp_minimize(
-            self.objective,
-            space,
-            n_calls=n_calls,
-            random_state=0,
-            n_initial_points=n_initial_points,
-            acq_func='EI'
-        )
+        if fast_search:
+            res, self.search_path = fast_minimize(self.objective, space, n_calls, n_initial_points)
+        else:
+            self.search_path = 'gp'
+            res = gp_minimize(
+                self.objective,
+                space,
+                n_calls=n_calls,
+                random_state=0,
+                n_initial_points=n_initial_points,
+                acq_func='EI'
+            )
 
         window, fil = res.x
 
@@ -1278,7 +1290,8 @@ class PTAClassifier(Logtime_window):
                          max_window_length=1,
                          min_filter_value=-0.5,
                          max_filter_value=0.5,
-                         deep_search=False):
+                         deep_search=False,
+                         fast_search=False):
         """
         Optimize parameters and predict flow regimes.
 
@@ -1296,6 +1309,9 @@ class PTAClassifier(Logtime_window):
             Higher boundary for filter value parameter. Sets a reasonable optimization range.
         deep_search: boolean
             If True performs a deeper search for optimal filter value and window length.
+        fast_search: boolean
+            If True, use the faster parameter search (see bayesian_optimization). Results can differ from the
+            default only when the search's random starting points are all fragmented. Default False.
 
         Returns
         --------
@@ -1312,7 +1328,8 @@ class PTAClassifier(Logtime_window):
                                                                max_window_length=max_window_length,
                                                                min_filter_value=min_filter_value,
                                                                max_filter_value=max_filter_value,
-                                                               deep_search=deep_search)
+                                                               deep_search=deep_search,
+                                                               fast_search=fast_search)
             self.compile_output(regime, avg_dist)
         else:
             raise AttributeError(f'Classifier is not fitted. Call the fit() function first.')

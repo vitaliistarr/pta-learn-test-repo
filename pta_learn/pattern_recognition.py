@@ -82,7 +82,8 @@ class PatternRecognition():
                             f'Given format: {type(dataframes)}')
 
     def detect_features(self, adjust_filter=True, max_window_length=1, min_filter_value=-0.5, max_filter_value=0.5,
-                        industry_chart=False, figsize = (10,5), deep_search=False, n_jobs=1):
+                        industry_chart=False, figsize = (10,5), deep_search=False, fast_search=False,
+                        n_jobs=1):
         """
         Process each transient with PTAClassifier and predict flow regimes.
 
@@ -105,6 +106,10 @@ class PatternRecognition():
             Higher boundary for filter value parameter. Sets a reasonable optimization range.
         deep_search: boolean
             If True performs a deeper search for optimal filter value and window length parameters of PTAClassifier.
+        fast_search: boolean
+            If True, PTAClassifier uses the faster parameter search (see PTAClassifier.bayesian_optimization).
+            Results can differ from the default only for transients whose random starting points are all
+            fragmented (flat objective). Default False.
         n_jobs: int
             Number of processes used to optimize transients in parallel (joblib convention, -1 = all CPU cores).
             Default 1 processes transients one after another. Results are identical for any n_jobs.
@@ -118,7 +123,8 @@ class PatternRecognition():
                                max_window_length=max_window_length,
                                min_filter_value=min_filter_value,
                                max_filter_value=max_filter_value,
-                               deep_search=deep_search)
+                               deep_search=deep_search,
+                               fast_search=fast_search)
 
         if n_jobs is None or n_jobs == 1 or len(self.data) < 2 or effective_n_jobs(n_jobs) == 1:
             clf = PTAClassifier()
