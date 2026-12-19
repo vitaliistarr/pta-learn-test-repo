@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -188,6 +190,11 @@ class PTAClassifier(Logtime_window):
         Optional parameter.
     smooth: boolean
         If True, smooths short flow regimes in a processed transient, based on rsw attribute.
+    time_unit: str
+        Unit of the time column passed to fit(): 'hours' (default), 'minutes', 'seconds' or 'days'.
+        Time is converted to hours internally, so filter_value and its bounds always mean log10(hours)
+        and the same transient gets the same labels whatever unit it is given in.
+        Output Time and Log_time stay in the unit passed.
 
     Methods
     --------
@@ -220,8 +227,10 @@ class PTAClassifier(Logtime_window):
             rsw=0.15,
             bdw=10,
             smooth=False,
+            time_unit='hours',
     ):
         ''' User input data'''
+        self.time_unit, self.time_to_hours = self.check_get_time_unit(time_unit)
         self.window_length = window_length
         self.window_step = window_step
         self.filter_value = self.check_get_filter_value(filter_value)
@@ -257,6 +266,37 @@ class PTAClassifier(Logtime_window):
 
         _ = slope_line(np.log10(np.arange(1, 100)), np.log10(np.arange(1, 100)), 1)
 
+
+    # Factor that converts each supported time unit to hours (reliability fix 2).
+    TIME_UNITS_TO_HOURS = {'seconds': 1.0 / 3600.0, 'minutes': 1.0 / 60.0, 'hours': 1.0, 'days': 24.0}
+
+    def check_get_time_unit(self, time_unit):
+        """
+        Check the time unit passed and return it with its factor to hours.
+
+        Parameters
+        --------
+        time_unit: str
+            One of 'seconds', 'minutes', 'hours', 'days' (singular and short forms 's', 'min', 'h', 'd' accepted).
+
+        Returns
+        --------
+        time_unit: str
+            Normalised unit name.
+        factor: float
+            Multiply a time in this unit by factor to get hours.
+        """
+        aliases = {'s': 'seconds', 'sec': 'seconds', 'second': 'seconds',
+                   'min': 'minutes', 'minute': 'minutes',
+                   'h': 'hours', 'hr': 'hours', 'hour': 'hours',
+                   'd': 'days', 'day': 'days'}
+        if not isinstance(time_unit, str):
+            raise TypeError(f'time_unit should be a string, got {type(time_unit)}')
+        unit = aliases.get(time_unit.strip().lower(), time_unit.strip().lower())
+        if unit not in self.TIME_UNITS_TO_HOURS:
+            raise ValueError(f'Unknown time_unit: {time_unit!r}. '
+                             f'Choose any of: {list(self.TIME_UNITS_TO_HOURS)}')
+        return unit, self.TIME_UNITS_TO_HOURS[unit]
 
     def check_get_metric(self, metric):
         """
@@ -1123,10 +1163,16 @@ class PTAClassifier(Logtime_window):
             2dim array of N x F shape.
             Where n - number of data measurements in a transient, F - number of flow regimes in the classification.
         """
-        output_data = np.concatenate((self.time_lin_scale.reshape(-1, 1),
+        # Report time in the unit the data came in (fix 2); internal time is in hours.
+        if self.time_to_hours != 1.0:
+            time_out = self.time_lin_scale / self.time_to_hours
+            log_time_out = self.time_log_scale - np.log10(self.time_to_hours)
+        else:
+            time_out, log_time_out = self.time_lin_scale, self.time_log_scale
+        output_data = np.concatenate((time_out.reshape(-1, 1),
                                       self.pressure_lin_scale.reshape(-1, 1),
                                       self.pressure_derivative_lin_scale.reshape(-1, 1),
-                                      self.time_log_scale.reshape(-1, 1),
+                                      log_time_out.reshape(-1, 1),
                                       self.pressure_log_scale.reshape(-1, 1),
                                       self.pressure_derivative_log_scale.reshape(-1, 1),
                                       regime.reshape(-1, 1)), axis=1)
@@ -1147,11 +1193,40 @@ class PTAClassifier(Logtime_window):
         --------
         data: np.array
             2dim np.array with 3 parameters (each as a column, linear scale): time, pressure, pressure derivative.
+            Time is in the unit given by time_unit (hours by default). Points whose derivative is zero, negative
+            or missing are left out with a warning.
         """
+        data = np.asarray(data, dtype=float)
+        time = data[:, 0].ravel()
+        pressure = data[:, 1].ravel()
+        derivative = data[:, 2].ravel()
+
+        # Reliability fix 3: a non-positive or missing derivative has no log value. It used to turn into
+        # log-derivative 0 (derivative = 1) and pull the labels around it. Leave such points out so the
+        # resampling interpolates across them, and say how many there were.
+        valid = np.isfinite(time) & np.isfinite(derivative) & (derivative > 0)
+        n_bad = int((~valid).sum())
+        if n_bad:
+            warnings.warn(f'PTAClassifier: {n_bad} of {len(derivative)} points have a non-positive or missing '
+                          f'pressure derivative and were left out; the derivative is interpolated across them.',
+                          UserWarning, stacklevel=2)
+            time, pressure, derivative = time[valid], pressure[valid], derivative[valid]
+            if len(time) < 2:
+                raise ValueError(f'Data can not be interpreted: only {len(time)} point(s) have a positive '
+                                 f'pressure derivative.')
+        self.n_dropped_points = n_bad
+
+        # Reliability fix 2: work in hours internally, whatever unit the data came in.
+        if self.time_unit == 'hours' and np.nanmax(time) > 1e5:
+            warnings.warn(f'PTAClassifier: time reaches {np.nanmax(time):.3g}, which is over 11 years in hours. '
+                          f'If the time column is in seconds, pass time_unit="seconds".', UserWarning, stacklevel=2)
+        if self.time_to_hours != 1.0:
+            time = time * self.time_to_hours
+
         # Get linear scale data
-        self.time_lin_scale = data[:, 0].ravel()
-        self.pressure_lin_scale = data[:, 1].ravel()
-        self.pressure_derivative_lin_scale = data[:, 2].ravel()
+        self.time_lin_scale = time
+        self.pressure_lin_scale = pressure
+        self.pressure_derivative_lin_scale = derivative
 
         # Resample data for log scale analysis
         self.time_lin_scale, self.pressure_lin_scale,\
@@ -1285,11 +1360,11 @@ class PTAClassifier(Logtime_window):
         if self.output_compiled:
             self.fig = plt.figure(figsize=figsize)
             for r in np.unique(self.output_data.Regime.astype('int')):
-                plt.scatter(self.time_log_scale[self.output_data.Regime == r],
+                plt.scatter(self.output_data.Log_time.values[self.output_data.Regime == r],
                             self.pressure_derivative_log_scale[self.output_data.Regime == r],
                             c=self.color[r], label=f'{self.names[r]} Derivative')
                 if industry_chart:
-                    plt.scatter(self.time_log_scale[self.output_data.Regime == r],
+                    plt.scatter(self.output_data.Log_time.values[self.output_data.Regime == r],
                                 self.pressure_log_scale[self.output_data.Regime == r],
                                 c=self.color[r], label=f'{self.names[r]} Pressure', marker='x')
             plt.title(f'Window length = {np.round(self.window_length, 2)}, window step = {self.window_step}')

@@ -76,7 +76,7 @@ class PatternRecognition():
                             f'Given format: {type(dataframes)}')
 
     def detect_features(self, adjust_filter=True, max_window_length=1, min_filter_value=-0.5, max_filter_value=0.5,
-                        industry_chart=False, figsize = (10,5), deep_search=False):
+                        industry_chart=False, figsize = (10,5), deep_search=False, time_unit='hours'):
         """
         Process each transient with PTAClassifier and predict flow regimes.
 
@@ -99,13 +99,16 @@ class PatternRecognition():
             Higher boundary for filter value parameter. Sets a reasonable optimization range.
         deep_search: boolean
             If True performs a deeper search for optimal filter value and window length parameters of PTAClassifier.
+        time_unit: str
+            Unit of the time column of every transient: 'hours' (default), 'minutes', 'seconds' or 'days'.
+            Passed to PTAClassifier; filter values stay in log10(hours).
         """
         self.output = []
         self.distance = []
         self.params = []
         self.figures = []
 
-        clf = PTAClassifier()
+        clf = PTAClassifier(time_unit=time_unit)
         for d in self.data:
             clf.fit(d.values)
             result, dist, res = clf.predict_optimize(adjust_filter=adjust_filter,
