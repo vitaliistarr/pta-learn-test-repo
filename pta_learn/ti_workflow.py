@@ -508,7 +508,8 @@ def ti_workflow(df_bhp, df_rate, p: float, interval_shutin: float, interval_inje
          start_filter_hours: int = None,
          end_filter_hours: int = None,
          validate_shutin_by_rate: bool = True,
-         validate_flowing_by_rate: bool = True,):
+         validate_flowing_by_rate: bool = True,
+         check_shutins_with_rate: bool = True,):
     """
     ti_workflow is the function to detect the transients longer than certain intervals by 
     using TPMR for shutin transient
@@ -529,6 +530,11 @@ def ti_workflow(df_bhp, df_rate, p: float, interval_shutin: float, interval_inje
 
     - end_filter_hours (int, optional): Filters out breakpoints detected within the specified number of hours from the end of the transient.
                                         Example: If end_filter_hours = 5, any breakpoint detected within the last 5 hours will be removed.
+
+    - check_shutins_with_rate (bool, optional): If True (default), every period where the rate is below the
+                                        shut-in threshold for at least an hour must end in a detected pressure valley.
+                                        Shut-ins whose pressure drop was below the prominence `p` are added, so they
+                                        are not merged with the neighbouring shut-in. Set False for the old behaviour.
  
                                         
     Note: p is for TPMR function and only works for shutin transient detection.
@@ -540,7 +546,10 @@ def ti_workflow(df_bhp, df_rate, p: float, interval_shutin: float, interval_inje
     - pd.DataFrame: DataFrame containing detected shutin trnasients and flowing transients and all the breakpoints
     """
     # run TPMR to detect shut-in transients
-    shutin_bp_all, shutin_bp_interval, shutin_transient_all, shutin = TPMR(df_bhp, p, interval_shutin)
+    shutin_bp_all, shutin_bp_interval, shutin_transient_all, shutin = TPMR(
+        df_bhp, p, interval_shutin,
+        df_rate=df_rate if check_shutins_with_rate else None,
+        shutin_threshold=shutin_threshold)
 
     # detect if there is any shut-in transient, if non shut-in transient detected, run SRT function by only using LMIR to detect injection transient
     if shutin.empty:
